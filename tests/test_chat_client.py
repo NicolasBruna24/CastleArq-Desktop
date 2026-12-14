@@ -309,3 +309,185 @@ def test_a_transport_failure_is_reported_without_a_status() -> None:
 
 def test_the_default_base_url_is_the_loopback_core() -> None:
     assert default_chat_base_url() == "http://127.0.0.1:8000"
+
+
+def test_observed_session_requires_confirmation_and_keeps_physical_selectors():
+    transport = RecordingTransport([(201, _json({
+        "session_id": SESSION_ID, "model_id": "demo", "status": "ready", "mode": "observed_gguf",
+    }))])
+    client = CoreChatClient(transport=transport)
+    info = client.create_session("demo", device="CPU", content_id="a"*64, artifact_id="physical",
+                                 observed_gguf=True)
+    assert info.session_id == SESSION_ID
+    assert transport.calls[0]["body"] == {
+        "model_id": "demo", "device": "CPU", "content_id": "a"*64,
+        "artifact_id": "physical", "mode": "observed_gguf",
+    }
+    assert transport.calls[0]["timeout"] == 90
+
+
+def test_legacy_confirmation_is_closed_and_never_used_as_observed():
+    transport = RecordingTransport([
+        (201, _json({"session_id": SESSION_ID, "model_id": "demo", "status": "ready"})),
+        (204, None),
+    ])
+    client = CoreChatClient(transport=transport)
+    with pytest.raises(ChatClientError) as caught:
+        client.create_session("demo", device="CPU", content_id="a"*64, observed_gguf=True)
+    assert caught.value.reason == "observed_unavailable"
+    assert transport.calls[1]["method"] == "DELETE"
+    assert transport.calls[1]["path"] == f"{CHAT_SESSIONS_PATH}/{SESSION_ID}"
+
+
+@pytest.mark.parametrize(("status", "code", "reason"), [
+    (422, "CHAT_OBSERVED_UNAVAILABLE", "observed_unavailable"),
+    (422, "CHAT_CONTEXT_EXCEEDED", "context_exceeded"),
+    (403, "CHAT_OBSERVED_AUTHORIZATION_FAILED", "not_admitted"),
+])
+def test_observed_errors_are_distinguished(status, code, reason):
+    assert translate_error(status, _json({"error_code": code})).reason == reason
+
+
+def test_cancel_requires_runtime_confirmation_for_the_same_operation(monkeypatch):
+    monkeypatch.setattr("castlearq_desktop.core.chat_client.time.sleep", lambda _: None)
+    operation = "11111111-1111-4111-8111-111111111111"
+    transport = RecordingTransport([
+        (202, _json({"operation_id": operation, "status": "pending", "session_status": "canceling"})),
+        (200, _json({"operation_id": operation, "status": "cancelled", "session_status": "closed"})),
+    ])
+    CoreChatClient(transport=transport).cancel_turn(SESSION_ID, operation)
+    assert [call["body"] for call in transport.calls] == [{"operation_id": operation}] * 2
+    assert all(call["path"] == f"{CHAT_SESSIONS_PATH}/{SESSION_ID}/cancel" for call in transport.calls)
+
+
+def test_cancel_timeout_is_not_confirmation(monkeypatch):
+    timeout = iter((0, 0, 12, 12))
+    monkeypatch.setattr("castlearq_desktop.core.chat_client.time.monotonic", lambda: next(timeout))
+    monkeypatch.setattr("castlearq_desktop.core.chat_client.time.sleep", lambda _: None)
+    transport = RecordingTransport([(202, _json({"operation_id": "id", "status": "pending"}))])
+    with pytest.raises(ChatClientError) as caught:
+        CoreChatClient(transport=transport).cancel_turn(SESSION_ID, "id")
+    assert caught.value.reason == "cancel_unconfirmed"
+
+
+@pytest.mark.parametrize("confirmed,cancel_supported", [(None, True), ("Vulkan1", True), ("Vulkan0", False)])
+def test_vulkan_session_requires_core_to_confirm_device_and_cancel(confirmed, cancel_supported):
+    transport = RecordingTransport([(201, _json({
+        "session_id": SESSION_ID, "mode": "observed_gguf", "device": confirmed,
+        "cancel_supported": cancel_supported,
+    })), (204, None)])
+    client = CoreChatClient(transport=transport)
+    with pytest.raises(ChatClientError, match="dispositivo Vulkan"):
+        client.create_session("demo", device="Vulkan0", content_id="a"*64, observed_gguf=True)
+    assert transport.calls[0]["body"]["device"] == "Vulkan0"
+    assert transport.calls[1]["method"] == "DELETE"
+
+
+@pytest.mark.parametrize("value", [False, True, 0, 513, 2048, "32", 32.0, None])
+def test_observed_turn_rejects_invalid_max_tokens_before_transport(value):
+    transport = RecordingTransport([])
+    client = CoreChatClient(transport=transport)
+    with pytest.raises(ChatClientError) as error:
+        client.send_turn(SESSION_ID, "Hola", operation_id="operation", max_tokens=value)
+    assert error.value.reason == "invalid_token_limit"
+    assert not transport.calls
+
+
+@pytest.mark.parametrize("advertisement", [
+    None,
+    {"scope": "unknown", "min_tokens": 1, "default_max_tokens": 32, "max_tokens": 1022},
+    {"scope": "session_context_ceiling", "min_tokens": 1, "default_max_tokens": 32, "max_tokens": 2048, "context_tokens": 1024},
+    {"scope": "session_context_ceiling", "min_tokens": True, "default_max_tokens": 32, "max_tokens": 1022, "context_tokens": 1024},
+    {"scope": "legacy_contract", "min_tokens": 1, "default_max_tokens": 32, "max_tokens": 1022},
+])
+def test_absent_or_invalid_generation_limits_keep_safe_fallback(advertisement):
+    client = CoreChatClient(transport=RecordingTransport([(201, _json({
+        "session_id": SESSION_ID, "mode": "observed_gguf", "cancel_supported": True,
+        "generation_limits": advertisement,
+    }))]))
+    info = client.create_session("demo", device="CPU", content_id="a"*64, observed_gguf=True)
+    assert info.generation_limits is None
+
+
+@pytest.mark.parametrize("confirmation,effective", [(2048, 2048), (None, 2048), (2048, 1024), (4096, 2048)])
+def test_explicit_context_must_be_confirmed_or_session_is_released(confirmation, effective):
+    transport = RecordingTransport([(201, _json({
+        "session_id": SESSION_ID, "mode": "observed_gguf", "model_id": "demo", "cancel_supported": True,
+        "context_size": confirmation,
+        "generation_limits": {
+            "min_tokens": 1, "default_max_tokens": 32, "max_tokens": 1022,
+            "scope": "session_context_ceiling", "context_tokens": effective,
+        },
+    })), (204, None)])
+    client = CoreChatClient(transport=transport)
+    if confirmation == effective == 2048:
+        info = client.create_session("demo", device="CPU", content_id="a"*64, observed_gguf=True, context_size=2048)
+        assert info.generation_limits.context_tokens == 2048
+        assert len(transport.calls) == 1
+    else:
+        with pytest.raises(ChatClientError) as error:
+            client.create_session("demo", device="CPU", content_id="a"*64, observed_gguf=True, context_size=2048)
+        assert error.value.reason == "context_unverified"
+        assert transport.calls[-1]["method"] == "DELETE"
+    assert transport.calls[0]["body"]["context_size"] == 2048
+
+
+@pytest.mark.parametrize(("status", "body", "expected"), [
+    (422, {"error_code": "CHAT_CONTEXT_MISMATCH", "requested_context_size": 12288, "effective_context_size": 8192},
+     "Se solicitaron 12288 tokens y el runtime informó 8192"),
+    (503, {"error_code": "CHAT_CONTEXT_RESOURCES_UNAVAILABLE"}, "Elige una menor"),
+])
+def test_flexible_open_failure_is_readable(status, body, expected):
+    client = CoreChatClient(transport=lambda *_: (status, json.dumps(body).encode()))
+    with pytest.raises(ChatClientError, match=expected):
+        client.create_session("demo", observed_gguf=True, content_id="a" * 64, device="CPU", context_size=12288)
+
+
+
+def test_invalid_openvino_metrics_remain_unavailable():
+    from castlearq_desktop.core.execution_info import GenerationMetrics
+
+    raw = {
+        "source": "openvino_genai", "scope": "turn", "requested_device": "CPU",
+        "input_tokens": True, "generated_tokens": 0, "ttft_seconds": 1e308,
+        "generation_time_seconds": float("inf"), "inference_time_seconds": -1,
+        "request_time_seconds": .4, "generation_tokens_per_second": float("nan"),
+    }
+    metrics = GenerationMetrics.from_payload(raw)
+    assert metrics.generated_tokens == 0 and metrics.request_time_seconds == .4
+    assert metrics.input_tokens is metrics.ttft_seconds is metrics.generation_time_seconds is None
+    assert metrics.inference_time_seconds is metrics.generation_tokens_per_second is None
+    assert GenerationMetrics.from_payload({**raw, "requested_device": "GPU"}) is None
+
+
+@pytest.mark.parametrize(("http_status", "code", "phase", "expected_reason", "expected_phase"), [
+    (403, "RUNTIME_NOT_FOUND", "Preparación de sesión", "runtime_unavailable", "Configuración"),
+    (403, "ADMISSION_NOT_EVALUATED", "Preparación de sesión", "evaluation_pending", "Evaluación"),
+    (403, "ADMISSION_INSUFFICIENT_EVIDENCE", "Preparación de sesión", "not_admitted", "Admisión"),
+    (400, "REQUEST_INVALID", "Preparación de sesión", "invalid_request", "Preparación de sesión"),
+    (422, "EXECUTION_PREPARATION_FAILED", "Preparación de sesión", "preparation_failed", "Preparación"),
+    (503, "EXECUTION_FAILED", "Generación", "generation_failed", "Generación"),
+])
+def test_chat_diagnostic_displays_safe_code_phase_and_action(
+    http_status, code, phase, expected_reason, expected_phase
+):
+    error = translate_error(http_status, _json({"error_code": code, "error": "Authorization: Bearer private-token"}),
+                            phase=phase)
+    assert (error.reason, error.core_code, error.phase) == (expected_reason, code, expected_phase)
+    assert code in str(error) and expected_phase in str(error) and error.action in str(error)
+    assert "private-token" not in str(error)
+
+
+def test_chat_preparation_can_explain_policy_denial_but_keeps_wire_code():
+    error = translate_error(422, _json({
+        "error_code": "EXECUTION_PREPARATION_FAILED",
+        "error": "Execution denied by evaluation admission; deny-by-default applies (verdict='insufficient_evidence')",
+    }))
+    assert error.reason == "not_admitted"
+    assert error.core_code == "EXECUTION_PREPARATION_FAILED"
+    assert error.phase == "Admisión"
+
+
+def test_chat_does_not_render_unrecognized_protocol_data():
+    error = translate_error(451, _json({"error_code": "SECRET_DEVICE_TOKEN", "error": "https://token@server/path"}))
+    assert error.core_code is None and "token" not in str(error).lower()

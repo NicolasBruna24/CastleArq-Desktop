@@ -137,6 +137,8 @@ def test_opening_a_session_forwards_the_requested_device(qapp) -> None:
         (
             "openvino-model",
             (
+                ("artifact_id", None),
+                ("content_id", None),
                 ("device", "GPU"),
                 ("filename", "model.xml"),
                 ("quantization", None),

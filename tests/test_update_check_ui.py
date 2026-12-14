@@ -78,7 +78,7 @@ def test_check_starts_loading(app):
     assert ctl.is_checking and events == ["started"]
 
 
-def test_success_shows_three_versions(app):
+def test_success_shows_public_release(app):
     ctl, pool = _ctl(discover=lambda **k: _res(S.LATEST_INSTALLED))
     got = []
     ctl.check_finished.connect(lambda r: got.append(r))
@@ -86,7 +86,8 @@ def test_success_shows_three_versions(app):
     pool.drain()
     assert got and got[0].installed_version == "0.5.1"
     status, detail = describe_result(got[0])
-    assert "0.5.1" in detail and "Admitted" in detail
+    assert "Última versión pública estable de Core · 0.5.1" == detail
+    assert "coincide" in status
 
 
 def test_success_without_interpreter(app):
@@ -104,7 +105,7 @@ def test_success_without_interpreter(app):
     assert seen.get("python_path") is None
     pool.drain()
     status, _ = describe_result(got[0])
-    assert "unknown" in status.lower()
+    assert "No se pudo confirmar" in status
 
 
 def test_pypi_failure_then_retry(app):
@@ -159,7 +160,7 @@ def test_close_during_check(app):
     pool.drain()  # late worker outcome must be dropped, UI untouched
     assert finished == []
     assert not sec._button.isEnabled()
-    assert "Checking" in sec._status.text()
+    assert "Consultando" in sec._status.text()
     sec.close()
 
 
@@ -200,8 +201,7 @@ def test_delivery_on_qt_thread(app):
 def test_not_admitted_copy(app):
     r = _res(S.NEWER_STABLE_NOT_ADMITTED, installed="0.5.1", latest="0.6.0")
     status, _ = describe_result(r)
-    assert "NOT admitted" in status
-    assert "Update" not in status
+    assert "fuera de la política pública de compatibilidad" in status
 
 
 def test_controller_neutrality(app):
@@ -211,5 +211,5 @@ def test_controller_neutrality(app):
     ctl, pool = _ctl(discover=lambda **k: _res(S.LATEST_INSTALLED))
     ctl.check()
     pool.drain()
-    assert va_mod.SUPPORTED_CORE_VERSIONS == frozenset({"0.5.1", "0.6.0", "0.6.1"})
+    assert va_mod.SUPPORTED_CORE_VERSIONS == frozenset({"0.5.1", "0.6.0", "0.6.1", "0.6.2"})
     assert frozenset(errors_mod.ErrorCode) == before

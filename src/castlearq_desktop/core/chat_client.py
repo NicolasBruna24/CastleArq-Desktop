@@ -39,6 +39,11 @@ observed status and a short reason, never with an invented code.
 from __future__ import annotations
 
 import json
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
+import re
+import time
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 from urllib import request as _urllib_request
@@ -47,6 +52,9 @@ from urllib.error import URLError as _UrllibURLError
 
 from castlearq_desktop.core.contracts.port_conflict import CORE_HOST
 from castlearq_desktop.core.contracts.port_conflict import CORE_PORT
+
+from castlearq_desktop.core.execution_info import ChatExecutionEvidence, GenerationMetrics
+from castlearq_desktop.core.chat_stream import ChatStreamRejected, InvalidChatStream, read_turn
 
 __all__ = [
     "CHAT_SESSIONS_PATH",
@@ -61,6 +69,13 @@ __all__ = [
 
 #: The ratified chat collection route of Core's HTTP API.
 CHAT_SESSIONS_PATH = "/v1/chat/sessions"
+OBSERVED_GGUF_MODE = "observed_gguf"
+OPENVINO_MODE = "openvino"
+# Fallback only for older Core versions that do not advertise generation limits.
+OBSERVED_CHAT_MIN_TOKENS = 1
+OBSERVED_CHAT_MAX_TOKENS = 512
+OBSERVED_CHAT_DEFAULT_TOKENS = 32
+OBSERVED_OPEN_TIMEOUT_SECONDS = 90.0
 
 #: Timeout for short control requests (session creation / deletion).
 CONTROL_TIMEOUT_SECONDS = 30.0
@@ -72,12 +87,47 @@ TURN_TIMEOUT_SECONDS = 600.0
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
+@dataclass(frozen=True)
+class ChatGenerationLimits:
+    min_tokens: int
+    default_max_tokens: int
+    max_tokens: int
+    scope: str
+    context_tokens: int | None = None
+
+
+LEGACY_CHAT_GENERATION_LIMITS = ChatGenerationLimits(
+    OBSERVED_CHAT_MIN_TOKENS, OBSERVED_CHAT_DEFAULT_TOKENS, OBSERVED_CHAT_MAX_TOKENS,
+    "legacy_contract",
+)
+
+
+def _parse_generation_limits(raw: object) -> ChatGenerationLimits | None:
+    if not isinstance(raw, Mapping):
+        return None
+    minimum = raw.get("min_tokens")
+    default = raw.get("default_max_tokens")
+    maximum = raw.get("max_tokens")
+    scope = raw.get("scope")
+    context = raw.get("context_tokens")
+    # QSpinBox takes signed 32-bit bounds.
+    if not all(type(value) is int for value in (minimum, default, maximum)):
+        return None
+    if not 1 <= minimum <= default <= maximum <= 2**31 - 1:
+        return None
+    if scope == "session_context_ceiling":
+        if type(context) is not int or maximum >= context:
+            return None
+    elif scope != "legacy_contract" or context is not None or maximum > LEGACY_CHAT_GENERATION_LIMITS.max_tokens:
+        return None
+    return ChatGenerationLimits(minimum, default, maximum, scope, context)
+
+
 class ChatClientError(Exception):
     """A chat operation that Core refused, or that never reached Core.
 
-    ``user_message`` is the only thing the UI shows. ``status`` is the
-    observed HTTP status (``None`` for transport failures) and ``reason`` is a
-    short, stable machine-readable token.
+    ``status`` is the observed HTTP status and ``reason`` is a local token.
+    The UI may also display an approved protocol code, phase and action.
     """
 
     def __init__(
@@ -87,15 +137,27 @@ class ChatClientError(Exception):
         status: Optional[int] = None,
         reason: str = "error",
         detail: Optional[str] = None,
+        core_code: Optional[str] = None,
+        phase: Optional[str] = None,
+        action: Optional[str] = None,
     ) -> None:
         self.user_message = user_message
         self.status = status
         self.reason = reason
         self.detail = detail
+        self.core_code = core_code
+        self.phase = phase
+        self.action = action
         super().__init__(user_message)
 
-    def __str__(self) -> str:  # pragma: no cover - trivial
-        return self.user_message
+    def __str__(self) -> str:
+        lines = [self.user_message]
+        context = " · ".join(filter(None, (self.phase, self.core_code)))
+        if context:
+            lines.append(context)
+        if self.action:
+            lines.append(self.action)
+        return "\n".join(lines)
 
 
 class CoreChatClient:
@@ -129,13 +191,21 @@ class CoreChatClient:
         filename: Optional[str] = None,
         quantization: Optional[str] = None,
         device: Optional[str] = None,
-
+        artifact_id: Optional[str] = None,
+        content_id: Optional[str] = None,
+        observed_gguf: bool = False,
+        openvino: bool = False,
+        initial_history: tuple[dict[str, str], ...] | None = None,
+        device_fingerprint: str | None = None,
+        context_size: int | None = None,
     ) -> ChatSessionInfo:
         """Open a chat session on Core for *model_id*.
 
         ``filename`` and ``quantization`` are the logical selectors Core
-        itself uses to pick the artifact; Desktop passes exactly what Core
-        reported for the selected artifact and never invents a path.
+        itself uses to pick the artifact; ``artifact_id`` and ``content_id``
+        select one concrete executable artifact when several share the model.
+        Desktop passes exactly what Core reported for the selected artifact
+        and never invents a path.
         """
         if not isinstance(model_id, str) or not model_id.strip():
             raise ChatClientError(
@@ -149,12 +219,42 @@ class CoreChatClient:
             payload["quantization"] = quantization
         if device:
             payload["device"] = device
+        if artifact_id:
+            payload["artifact_id"] = artifact_id
+        if content_id:
+            payload["content_id"] = content_id
 
+        vulkan = isinstance(device, str) and re.fullmatch(r"Vulkan[0-9]+", device) is not None
+        if observed_gguf:
+            if not content_id or (device != "CPU" and not vulkan):
+                raise ChatClientError("El chat GGUF observado requiere un dispositivo explícito y content_id.", reason="invalid_request")
+            payload["mode"] = OBSERVED_GGUF_MODE
+        if openvino:
+            if observed_gguf or not artifact_id or not content_id or device not in ("CPU", "GPU") or device_fingerprint is not None:
+                raise ChatClientError("OpenVINO requiere identidad exacta y un dispositivo anunciado.", reason="invalid_request")
+            payload["mode"] = OPENVINO_MODE
+        if initial_history is not None:
+            if not (observed_gguf or openvino) or not artifact_id or (vulkan and not device_fingerprint):
+                raise ChatClientError("Falta la identidad del modelo o del dispositivo original.", reason="invalid_request")
+            payload["initial_history"] = initial_history
+        if device_fingerprint is not None:
+            payload["device_fingerprint"] = device_fingerprint
+        if context_size is not None:
+            if not observed_gguf or type(context_size) is not int or context_size <= 0:
+                raise ChatClientError("La ventana de contexto debe ser un entero positivo del chat GGUF.", reason="invalid_request")
+            payload["context_size"] = context_size
         status, body = self._request(
-            "POST", CHAT_SESSIONS_PATH, payload, CONTROL_TIMEOUT_SECONDS
+            "POST", CHAT_SESSIONS_PATH, payload,
+            OBSERVED_OPEN_TIMEOUT_SECONDS if observed_gguf or openvino else CONTROL_TIMEOUT_SECONDS,
         )
         if status != 201:
-            raise translate_error(status, body)
+            error = translate_error(status, body, phase="Preparación de sesión")
+            if initial_history is not None and error.reason == "context_exceeded":
+                raise ChatClientError(
+                    "El historial supera la ventana de contexto seleccionada. Elige una ventana mayor.",
+                    status=status, reason=error.reason, core_code=error.core_code, phase=error.phase,
+                )
+            raise error
         data = _decode_body(body)
         if not isinstance(data, Mapping):
             raise ChatClientError(
@@ -169,16 +269,66 @@ class CoreChatClient:
                 status=status,
                 reason="malformed_response",
             )
+        if observed_gguf and data.get("mode") != OBSERVED_GGUF_MODE:
+            self.delete_session(session_id)
+            raise ChatClientError("Core no confirmó el modo de chat GGUF persistente.", reason="observed_unavailable")
+        if observed_gguf and vulkan and (data.get("device") != device or data.get("cancel_supported") is not True):
+            self.delete_session(session_id)
+            raise ChatClientError("Core no confirmó el dispositivo Vulkan y el cierre seguro de la sesión.", reason="observed_unavailable")
         reported_model = data.get("model_id")
+        limits = _parse_generation_limits(data.get("generation_limits")) if observed_gguf or openvino else None
+        if openvino and (
+            data.get("mode") != OPENVINO_MODE or data.get("backend") != OPENVINO_MODE
+            or data.get("status") != "ready" or reported_model != model_id
+            or data.get("artifact_id") != artifact_id or data.get("content_id") != content_id
+            or data.get("device") != device or type(data.get("cancel_supported")) is not bool
+            or (device != "CPU" and data.get("cancel_supported") is not False)
+            or limits is None or limits.context_tokens is not None
+        ):
+            self.delete_session(session_id)
+            raise ChatClientError("Core no confirmó la sesión OpenVINO solicitada.", reason="openvino_unconfirmed")
+        if initial_history is not None:
+            restored = data.get("restored_turn_count")
+            if (
+                type(restored) is not int or restored != len(initial_history) // 2
+                or data.get("device") != device or reported_model != model_id
+                or (observed_gguf and data.get("cancel_supported") is not True)
+            ):
+                self.delete_session(session_id)
+                raise ChatClientError("Core no confirmó la restauración del historial.", reason="restore_unconfirmed")
+        if device_fingerprint is not None and data.get("device_fingerprint") != device_fingerprint:
+            self.delete_session(session_id)
+            raise ChatClientError("Core no confirmó la identidad del dispositivo Vulkan.", reason="restore_unconfirmed")
+        if context_size is not None and (
+            type(data.get("context_size")) is not int or data["context_size"] != context_size
+            or limits is None or limits.context_tokens != context_size
+        ):
+            self.delete_session(session_id)
+            raise ChatClientError("Core no confirmó la ventana de contexto solicitada.", reason="context_unverified")
         turn_count = data.get("turn_count")
         return ChatSessionInfo(
             session_id=session_id,
             model_id=reported_model if isinstance(reported_model, str) else model_id,
             status=data.get("status") if isinstance(data.get("status"), str) else "",
-            turn_count=turn_count if isinstance(turn_count, int) else 0,
+            turn_count=len(initial_history) // 2 if openvino and initial_history is not None else (
+                turn_count if not openvino and isinstance(turn_count, int) else 0
+            ),
+            cancel_supported=(observed_gguf or (openvino and device == "CPU"))
+            and data.get("cancel_supported") is True,
+            generation_limits=limits,
+            execution_evidence=ChatExecutionEvidence.from_payload(data.get("execution_evidence")) if observed_gguf else None,
+            openvino_metrics_supported=(
+                openvino and device == "CPU" and data.get("runtime_metrics_supported") is True
+            ),
         )
 
-    def send_turn(self, session_id: str, prompt: str) -> ChatTurnResult:
+    def send_turn(
+        self, session_id: str, prompt: str, *,
+        operation_id: Optional[str] = None, max_tokens: int = OBSERVED_CHAT_DEFAULT_TOKENS,
+        generation_limits: ChatGenerationLimits | None = None,
+        expected_turn_count: int | None = None,
+        openvino_metrics: bool = False,
+    ) -> ChatTurnResult:
         """Run one turn on an existing session and return Core's answer."""
         if not isinstance(session_id, str) or not session_id:
             raise ChatClientError("No hay una sesión de chat abierta.", reason="no_session")
@@ -187,11 +337,40 @@ class CoreChatClient:
                 "Escribe un mensaje antes de enviarlo.", reason="empty_prompt"
             )
         path = f"{CHAT_SESSIONS_PATH}/{session_id}/turns"
+        request: dict[str, Any] = {"prompt": prompt}
+        if operation_id is not None or expected_turn_count is not None:
+            limits = generation_limits or LEGACY_CHAT_GENERATION_LIMITS
+            if type(max_tokens) is not int or not limits.min_tokens <= max_tokens <= limits.max_tokens:
+                raise ChatClientError(
+                    f"Indica un máximo de tokens entero entre {limits.min_tokens} y {limits.max_tokens}.",
+                    reason="invalid_token_limit",
+                )
+            request["max_tokens"] = max_tokens
+        if operation_id is not None:
+            request["operation_id"] = operation_id
         status, body = self._request(
-            "POST", path, {"prompt": prompt}, TURN_TIMEOUT_SECONDS
+            "POST", path, request, 90.0 if operation_id else TURN_TIMEOUT_SECONDS,
         )
         if status != 200:
-            raise translate_error(status, body)
+            error = translate_error(status, body, phase="Generación")
+            if expected_turn_count is not None and error.reason == "turn_interrupted":
+                data = _decode_body(body)
+                if (
+                    status == 409 and operation_id is not None and isinstance(data, Mapping)
+                    and data.get("operation_id") == operation_id and data.get("session_id") == session_id
+                    and data.get("session_status") == "ready" and type(data.get("turn_count")) is int
+                    and data["turn_count"] == expected_turn_count - 1
+                ):
+                    raise ChatClientError(
+                        "Generación cancelada. Puedes continuar la conversación.",
+                        status=status, reason="openvino_turn_cancelled",
+                    )
+            if expected_turn_count is not None and error.reason == "context_exceeded":
+                raise ChatClientError(
+                    "El mensaje y el historial superan el límite de OpenVINO. Acorta el mensaje.",
+                    status=status, reason=error.reason, core_code=error.core_code, phase=error.phase,
+                )
+            raise error
         data = _decode_body(body)
         if not isinstance(data, Mapping):
             raise ChatClientError(
@@ -199,13 +378,110 @@ class CoreChatClient:
                 status=status,
                 reason="malformed_response",
             )
+        if operation_id is not None and data.get("operation_id") != operation_id:
+            raise ChatClientError("Core respondió a una operación distinta.", reason="malformed_response")
         response = data.get("response")
         turn_count = data.get("turn_count")
+        if expected_turn_count is not None and (
+            data.get("session_id") != session_id or type(turn_count) is not int
+            or turn_count != expected_turn_count or not isinstance(response, str) or not response.strip()
+        ):
+            raise ChatClientError("Core no confirmó el turno OpenVINO esperado.", reason="malformed_response")
+        metrics = GenerationMetrics.from_payload(
+            data.get("runtime_metrics"), legacy_generated_tokens=data.get("generated_tokens"),
+        )
+        if metrics is not None and (
+            (metrics.source == "openvino_genai") != (expected_turn_count is not None)
+            or (metrics.source == "openvino_genai" and not openvino_metrics)
+        ):
+            metrics = None
+        finish = data.get("finish_reason")
         return ChatTurnResult(
             session_id=session_id,
             response=response if isinstance(response, str) else "",
             turn_count=turn_count if isinstance(turn_count, int) else 0,
+            metrics=metrics,
+            finish_reason=finish if finish in ("stop", "length") else None,
         )
+
+    def send_stream(
+        self, session_id: str, prompt: str, *, operation_id: str, max_tokens: int,
+        generation_limits: ChatGenerationLimits, turn_count_before: int,
+        on_delta: Callable[[str], None],
+    ) -> ChatTurnResult:
+        """Use only the native pilot route. An SSE error never resends the prompt."""
+        if (
+            not _is_uuid4(session_id) or not _is_uuid4(operation_id)
+            or not prompt.strip() or type(max_tokens) is not int
+            or not generation_limits.min_tokens <= max_tokens <= generation_limits.max_tokens
+        ):
+            raise ChatClientError("Datos de streaming no válidos.", reason="invalid_token_limit")
+        url = urlsplit(self._base_url)
+        if url.scheme != "http" or url.hostname != "127.0.0.1" or url.username or url.password or url.path not in ("", "/"):
+            raise ChatClientError("SSE necesita el Core privado en loopback.", reason="observed_unavailable")
+        deadline = time.monotonic() + 250.0
+        request = json.dumps({"prompt": prompt, "max_tokens": max_tokens, "operation_id": operation_id}).encode("utf-8")
+        try:
+            with closing(HTTPConnection(url.hostname, url.port or 80, timeout=250.0)) as connection:
+                connection.connect()
+                socket = connection.sock
+
+                def before_read() -> None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    socket.settimeout(remaining)
+
+                connection.request("POST", f"{CHAT_SESSIONS_PATH}/{session_id}/turns/stream",
+                                   body=request, headers={"Accept": "text/event-stream", "Content-Type": "application/json"})
+                before_read()
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise translate_error(response.status, response.read(65536), phase="Generación")
+                    if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "text/event-stream":
+                        raise InvalidChatStream("Tipo SSE inesperado")
+                    text, count, tokens = read_turn(
+                        response, operation_id, turn_count_before, max_tokens, on_delta, before_read,
+                    )
+        except ChatStreamRejected as error:
+            code = str(error)
+            raise translate_error(409 if code == "CHAT_TURN_INTERRUPTED" else 503,
+                                  json.dumps({"error_code": code}), phase="Generación") from error
+        except (InvalidChatStream, OSError, HTTPException) as error:
+            raise ChatClientError("La respuesta progresiva se interrumpió sin confirmar el turno.",
+                                  reason="stream_interrupted") from error
+        return ChatTurnResult(session_id=session_id, response=text, turn_count=count,
+                              metrics=GenerationMetrics.from_payload(None, legacy_generated_tokens=tokens))
+
+    def cancel_turn(self, session_id: str, operation_id: str, *, openvino: bool = False) -> None:
+        path = f"{CHAT_SESSIONS_PATH}/{session_id}/cancel"
+        begin = time.monotonic()
+        deadline = begin + 12.0
+        while (remaining := deadline - time.monotonic()) > 0:
+            status, body = self._request("POST", path, {"operation_id": operation_id}, remaining)
+            data = _decode_body(body)
+            if (
+                status == 409 and time.monotonic() < begin + 1.0
+                and isinstance(data, Mapping) and data.get("operation_status") == "not_started"
+            ):
+                time.sleep(0.1)
+                continue
+            if status not in (200, 202):
+                raise translate_error(status, body)
+            if isinstance(data, Mapping) and data.get("operation_id") == operation_id:
+                terminal_session_status = "ready" if openvino else "closed"
+                if status == 200 and data.get("status") == "cancelled" and data.get("session_status") == terminal_session_status:
+                    return
+                if status == 202 and data.get("status") == "pending":
+                    if openvino and data.get("session_status") == "canceling":
+                        # The original turn response supplies the terminal result.
+                        return
+                    if openvino:
+                        break
+                    time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+                    continue
+            raise ChatClientError("Core devolvió una confirmación de cancelación inválida.", reason="cancel_unconfirmed")
+        raise ChatClientError("Core no confirmó la cancelación a tiempo.", reason="cancel_unconfirmed")
 
     def delete_session(self, session_id: str) -> None:
         """Close the session on Core so it releases its runtime."""
@@ -263,80 +539,113 @@ def _decode_body(raw: Any) -> Any:
         return None
 
 
-def _error_text(payload: Any) -> Optional[str]:
-    """Return Core's own ``error`` field when it sent a JSON body."""
-    if isinstance(payload, Mapping):
-        message = payload.get("error")
-        if isinstance(message, str) and message.strip():
-            return message.strip()
-    return None
+def _is_uuid4(value: str) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", value,
+    ))
 
 
-def translate_error(status: int, body: Any = None) -> ChatClientError:
-    """Map one observed HTTP status to one actionable message.
-
-    The mapping covers every status Core's chat routes can answer
-    (400/403/404/409/422/500/503) plus an unknown-status fallback. Core's own
-    ``error`` string is used only to enrich the message when it is safe to
-    show; it never replaces the explanation of what the user should do.
-    """
+def translate_error(status: int, body: Any = None, *, phase=None) -> ChatClientError:
+    """Present known protocol diagnostics without exposing raw server text."""
     payload = _decode_body(body)
-    detail = _error_text(payload)
-    if status == 400:
-        return ChatClientError(
-            "Core rechazó la petición del chat (datos no válidos).",
-            status=status,
-            reason="invalid_request",
-        )
-    if status == 403:
-        return ChatClientError(
-            "El Core no autorizó este artefacto para ejecución; "
-            "revisa la compatibilidad del modelo.",
-            status=status,
-            reason="not_admitted",
-        )
-    if status == 404:
-        return ChatClientError(
-            "El Core no encontró el modelo o el artefacto indicado.",
-            status=status,
-            reason="not_found",
-            detail=detail,
-        )
-    if status == 409:
-        return ChatClientError(
-            "El Core está ocupado con otra operación de chat; "
-            "espera a que termine.",
-            status=status,
-            reason="busy",
-        )
-    if status == 422:
-        return ChatClientError(
-            "El Core no pudo preparar la ejecución del artefacto.",
-            status=status,
-            reason="preparation_failed",
-        )
-    if status == 500:
-        return ChatClientError(
-            "El Core falló al procesar la operación de chat.",
-            status=status,
-            reason="core_failure",
-        )
-    if status == 503:
-        return ChatClientError(
-            "El runtime de chat del Core no está disponible en este momento.",
-            status=status,
-            reason="runtime_unavailable",
-        )
-    if status == 204:
-        return ChatClientError(
-            "El Core respondió sin contenido a una operación de chat.",
-            status=status,
-            reason="empty_response",
-        )
-    message = "El Core rechazó la operación de chat."
-    if detail:
-        message = f"{message} ({detail})"
-    return ChatClientError(message, status=status, reason="http_error")
+    code = payload.get("error_code") if isinstance(payload, Mapping) else None
+    observed_errors = {
+        "CHAT_STREAM_UNSUPPORTED": ("observed_unavailable", "Core no admite streaming en esta sesión."),
+        "CHAT_STREAM_INVALID": ("stream_interrupted", "Core interrumpió el flujo SSE antes de confirmar el turno."),
+        "CHAT_STREAM_BACKPRESSURE": ("stream_interrupted", "Core interrumpió la entrega de texto provisional."),
+        "CHAT_OPERATION_NOT_ACTIVE": ("operation_not_active", "El turno indicado ya no está activo."),
+        "CHAT_CANCEL_UNSUPPORTED": ("cancel_unconfirmed", "Core no admite cancelar esta sesión."),
+        "CHAT_CANCEL_UNCONFIRMED": ("cancel_unconfirmed", "Core no pudo confirmar que el runtime se detuvo."),
+        "CHAT_TURN_INTERRUPTED": ("turn_interrupted", "El turno fue interrumpido."),
+        "CHAT_OBSERVED_UNAVAILABLE": ("observed_unavailable", "Core no tiene configurado el chat persistente para este GGUF."),
+        "CHAT_VULKAN_UNAVAILABLE": ("observed_unavailable", "Core no ofrece el dispositivo Vulkan solicitado para este GGUF."),
+        "CHAT_INVALID_HISTORY": ("invalid_request", "Core rechazó el historial. Debe contener turnos completos dentro del límite de la sesión."),
+        "CHAT_VULKAN_IDENTITY_MISMATCH": ("observed_unavailable", "La identidad PCI del dispositivo Vulkan ha cambiado."),
+        "CHAT_VULKAN_LOAD_FAILED": ("runtime_failed", "Core no pudo cargar y verificar el modelo en el dispositivo Vulkan."),
+        "CHAT_CONTEXT_NOT_SUPPORTED": ("context_not_supported", "La ventana de contexto solicitada no está habilitada para este modelo y dispositivo."),
+        "CHAT_CONTEXT_UNVERIFIED": ("context_unverified", "Core no pudo verificar la ventana de contexto solicitada."),
+        "CHAT_CONTEXT_MISMATCH": ("context_unverified", "El runtime informó un contexto distinto del solicitado."),
+        "CHAT_CONTEXT_RESOURCES_UNAVAILABLE": ("runtime_failed", "El runtime no pudo reservar memoria para esta ventana de contexto. Elige una menor."),
+        "CHAT_CONTEXT_EXCEEDED": ("context_exceeded", "La conversación supera el contexto del modelo. Reduce el máximo de tokens o acorta el mensaje."),
+        "CHAT_OUTPUT_LIMIT": ("output_limit", "Se agotó el máximo de tokens de salida antes de obtener texto visible."),
+        "CHAT_NO_VISIBLE_RESPONSE": ("no_visible_response", "El runtime terminó sin devolver texto visible."),
+        "CHAT_INVALID_TOKEN_LIMIT": ("invalid_token_limit", "El máximo de tokens solicitado excede el rango de esta sesión."),
+        "CHAT_OBSERVED_AUTHORIZATION_FAILED": ("not_admitted", "Se perdió la autorización del chat GGUF."),
+        "ADMISSION_INSUFFICIENT_EVIDENCE": ("not_admitted", "Core no pudo verificar la evidencia necesaria para autorizar el chat."),
+    }
+    known_errors = {
+        "CHAT_GGUF_SELECTION_REQUIRED": ("invalid_request", "Falta identificar el artefacto GGUF exacto.",
+                                         "Selección", "Actualiza la biblioteca y selecciona el modelo."),
+        "CHAT_GGUF_ARTIFACT_INVALID": ("preparation_failed", "Los archivos registrados no pasaron la verificación de Core.",
+                                       "Evaluación", "Revisa la integridad del artefacto en Biblioteca."),
+        "CHAT_GGUF_FORMAT_UNSUPPORTED": ("preparation_failed", "Core requiere un GGUF individual con una plantilla de chat legible.",
+                                         "Evaluación", "Selecciona otro archivo GGUF."),
+        "CHAT_VULKAN_IDENTITY_MISMATCH": ("invalid_request", "La identidad del dispositivo Vulkan cambió.",
+                                          "Selección", "Actualiza la biblioteca y selecciona el dispositivo ofrecido."),
+        "RUNTIME_NOT_FOUND": ("runtime_unavailable", "No se encontró el runtime exigido por Core.",
+                              "Configuración", "Verifica el ejecutable local en Hardware y runtimes."),
+        "RUNTIME_UNUSABLE": ("runtime_unavailable", "El ejecutable detectado no cumple el contrato del runtime.",
+                             "Configuración", "Revisa el diagnóstico de Hardware y runtimes."),
+        "ADMISSION_NOT_EVALUATED": ("evaluation_pending", "Core aún no ha evaluado este artefacto para ejecutar.",
+                                    "Evaluación", "Usa un perfil de ejecución acreditado para este artefacto."),
+        "ADMISSION_INSUFFICIENT_EVIDENCE": ("not_admitted", "Core carece de evidencia para autorizar este artefacto.",
+                                           "Admisión", "Si existe un perfil observado acreditado, inicia la sesión con ese perfil."),
+        "MODEL_INCOMPATIBLE": ("not_admitted", "Core clasificó el artefacto como incompatible.",
+                               "Admisión", "Revisa la compatibilidad del artefacto con el runtime y el dispositivo."),
+        "EVALUATION_ERROR": ("evaluation_failed", "Core no pudo completar la evaluación.",
+                             "Evaluación", "Consulta el diagnóstico de Core antes de abrir otra sesión."),
+        "EXECUTION_DESTINATION_UNAVAILABLE": ("preparation_failed", "Core no pudo resolver el destino ejecutable exacto.",
+                                              "Preparación", "Comprueba el artefacto y su ruta efectiva en Biblioteca."),
+        "EXECUTION_PREPARATION_FAILED": ("preparation_failed", "Core no pudo preparar el artefacto para este perfil.",
+                                         "Preparación", "Revisa la admisión y el runtime del artefacto antes de abrir otra sesión."),
+        "EXECUTION_FAILED": (
+            "generation_failed" if phase == "Generación" else "runtime_unavailable",
+            "Core no pudo completar la generación." if phase == "Generación" else "Core no pudo iniciar el runtime.",
+            phase, "Consulta el diagnóstico del runtime antes de volver a ejecutar.",
+        ),
+        "REQUEST_INVALID": ("invalid_request", "Core rechazó la configuración de la operación.",
+                            phase, "Comprueba el modelo, dispositivo, contexto y límite de tokens seleccionados."),
+    }
+    if isinstance(code, str) and code in known_errors:
+        # This sealed Core may encode a policy denial under the generic 422.
+        # Recognize its exact messages without rendering any server text.
+        policy_denials = {
+            "Execution denied by evaluation admission; deny-by-default applies (verdict='insufficient_evidence')":
+                "ADMISSION_INSUFFICIENT_EVIDENCE",
+            "Execution denied by evaluation admission; deny-by-default applies (verdict='incompatible')":
+                "MODEL_INCOMPATIBLE",
+            "Execution denied: evaluation did not produce an evaluated outcome (status='not_evaluated')":
+                "ADMISSION_NOT_EVALUATED",
+        }
+        category = code
+        detail = payload.get("error")
+        if code == "EXECUTION_PREPARATION_FAILED" and isinstance(detail, str):
+            category = policy_denials.get(detail, code)
+        reason, message, stage, action = known_errors[category]
+        return ChatClientError(message, status=status, reason=reason, core_code=code,
+                               phase=stage, action=action)
+    if isinstance(code, str) and code in observed_errors:
+        reason, message = observed_errors[code]
+        if code == "CHAT_CONTEXT_MISMATCH":
+            requested, effective = payload.get("requested_context_size"), payload.get("effective_context_size")
+            if all(type(size) is int and 0 < size <= 2**31 - 1 for size in (requested, effective)):
+                message = f"Se solicitaron {requested} tokens y el runtime informó {effective}. Elige otra ventana de contexto."
+        return ChatClientError(message, status=status, reason=reason, core_code=code, phase=phase)
+    fallback = {
+        400: ("invalid_request", "Core rechazó la petición del chat (datos no válidos)."),
+        403: ("not_admitted", "Core no autorizó el artefacto. Revisa su compatibilidad."),
+        404: ("not_found", "Core no encontró el modelo o el artefacto indicado."),
+        409: ("busy", "Core está ocupado con otra operación de chat. Espera a que termine."),
+        422: ("preparation_failed", "Core no pudo preparar el artefacto para este perfil."),
+        500: ("core_failure", "Core falló al procesar la operación de chat."),
+        503: ("runtime_unavailable", "El runtime de chat no está disponible en este momento."),
+        204: ("empty_response", "Core respondió sin contenido a una operación de chat."),
+    }
+    reason, message = fallback.get(status, ("http_error", "Core rechazó la operación de chat."))
+    public_codes = ("MODEL_NOT_FOUND", "CHAT_SESSION_NOT_FOUND", "ROUTE_NOT_FOUND",
+                    "LOCK_BUSY", "INTERNAL_ERROR")
+    return ChatClientError(message, status=status, reason=reason, phase=phase,
+                           core_code=code if code in public_codes else None)
 
 
 def urllib_chat_transport(
@@ -399,6 +708,10 @@ class ChatSessionInfo:
     model_id: str
     status: str
     turn_count: int = 0
+    cancel_supported: bool = False
+    generation_limits: ChatGenerationLimits | None = None
+    execution_evidence: ChatExecutionEvidence | None = None
+    openvino_metrics_supported: bool = False
 
 
 @dataclass(frozen=True)
@@ -408,3 +721,5 @@ class ChatTurnResult:
     session_id: str
     response: str
     turn_count: int
+    metrics: GenerationMetrics | None = None
+    finish_reason: str | None = None

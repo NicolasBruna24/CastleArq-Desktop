@@ -1,10 +1,14 @@
-# CastleArq Desktop 0.1.1 — Experimental Preview
+# CastleArq Desktop 0.2.0 — Experimental Preview
 
 CastleArq Desktop is a Linux-first PySide6 desktop application for working
 with CastleArq Core models locally: it lets the user select an explicit
 Python interpreter, launch Core as a Desktop-owned process, explore the
 model catalog, acquire models through Core, manage the local artifact
 library, and hold real chat sessions against a running Core.
+
+Desktop is the graphical client; [CastleArq Core](https://github.com/NicolasBruna24/CastleArq)
+owns model acquisition, runtime admission and execution. The 0.2.0 installer
+uses the official Core 0.10.0 wheel from PyPI in a private environment.
 
 ## Current capabilities
 
@@ -67,18 +71,16 @@ model, or hardware configuration.
   and submit inference requests through the existing Core service. Inference
   remains disabled by the current capability policy for all admitted Core
   versions; no hardware-backed inference is claimed.
-- **Conversation storage implementation** — a SQLite-backed store exists and
-  ChatView can use it when given a store. The normal MainWindow composition
-  does not inject one, so persistent history is not active in the standard
-  application flow; Core owns the active session history.
+- **Local Historiales** — confirmed persistent Chat turns are recorded in
+  SQLite and are readable while Core is offline.
 
 ### Verification status
 
 The default suite provides unit and UI coverage, largely using fakes and
 mocks. Opt-in runtime integration evidence covers launch, readiness, and
 shutdown against real Core 0.5.1 and 0.6.1 installations, but only the tested
-endpoints and flows. It does not validate the full Core API, managed
-installation, real chat inference with a GGUF model, or OpenVINO hardware.
+endpoints and flows. The Core 0.6.2 and Desktop 0.1.1 candidate has a separate
+installed-pair validation.
 
 ## Architecture
 
@@ -152,11 +154,9 @@ High-level layering, top to bottom (all packages under `src/castlearq_desktop/`)
 
 ## Chat, artifacts, and optional features
 
-- Chat is available only after successful readiness. The capability policy
-  currently enables chat for all three admitted Core versions; selecting a
-  device for OpenVINO-backed chat is enabled only for Core 0.6.1. The UI
-  resolves artifact backends conservatively and does not infer a backend from
-  a file extension alone.
+- Chat requires Core readiness and an eligible artifact. Device selection,
+  context and restoration follow the offers for that artifact. Core handles
+  admission with the selected artifact and device.
 - The local library displays the inventory reported by Core. Downloading a
   model is performed through the running Core service; the experimental
   managed acquisition service is a separate facility and is not used by this
@@ -206,13 +206,11 @@ input; DEC-A dynamics engage through the coordinator's installed-version
 provider, so production `READY` is unreachable until a version is both
 matched and allowlisted.
 
-The current allowlist admits exactly `0.5.1`, `0.6.0`, and `0.6.1`.
-CastleArq Core `0.6.2` is **not admitted or validated by Desktop**. Admission
-is exact-version only (no ranges, no wildcards): any other version is not
-automatically compatible and stays fail-closed until separately audited and
-explicitly added to the allowlist. `docs/adr-0005-core-version-admission.md`
-records the earlier ratification of 0.5.1 and 0.6.0; the current code
-allowlist also includes 0.6.1.
+The exact-version readiness allowlist is `0.5.1`, `0.6.0`, `0.6.1` and
+`0.6.2`. The coordinated candidate pairs Core **0.6.2** with Desktop
+**0.1.1**. An allowlisted version still requires matching installed metadata
+and `/health`. [ADR-0005](docs/adr-0005-core-version-admission.md) records the
+original policy.
 
 ## Lifecycle and shutdown
 
@@ -237,43 +235,31 @@ allowlist also includes 0.6.1.
 
 ## Setup
 
-Requirements: Linux; Python 3.11 or newer; PySide6 6.5 or newer; and an
-admitted CastleArq Core version (**0.5.1, 0.6.0, or 0.6.1**) installed in the
-interpreter you select. Core **0.6.2 is not admitted or validated**. The
-standard UI startup flow does not install or upgrade Core. Experimental
-managed installation services are present in the package but are not
-connected to that UI flow. Other platforms are not validated and no native
-installers (AppImage, `.deb`) are provided.
+Use the [0.2.0 installation guide](docs/INSTALACION.md) to verify and extract
+the Linux x86_64 archive, install it with `./install.sh`, then launch from the
+application menu. `./install.sh --uninstall` preserves models, conversations
+and preferences. The tested profile is Ubuntu 26.10, CPython 3.14.8 and Qt
+xcb over XWayland. PySide6 Essentials and shiboken6 are obtained directly
+from PyPI using pinned hashes.
 
-Install the package (this installs PySide6 and the `castlearq-desktop` entry
-point, `castlearq_desktop.app:main`):
+The installer accepts `--openvino` for the optional OpenVINO bundle. For
+Vulkan GGUF, obtain the official [llama.cpp b10666 archive](https://github.com/ggml-org/llama.cpp/releases/tag/b10666)
+and pass it via `--llama-archive`. See the [package guide](paquete/README.md)
+and [system requirements](paquete/REQUISITOS.md).
 
-```bash
-python -m pip install .
-```
+The manual interpreter flow below refers to development and earlier Core
+contracts. The packaged profile selects and starts its sealed Core 0.10.0
+automatically.
 
-Run the application:
-
-```bash
-python -m castlearq_desktop
-# or, if installed:
-castlearq-desktop
-```
-
-To actually start Core, select an absolute interpreter path in the window that
-has the `castlearq` package installed, then press *Start Core*.
-
-## First run
+## First run in manual interpreter mode
 
 1. Start the application with `castlearq-desktop` (or
    `python -m castlearq_desktop`).
 2. Click **“Select Python interpreter…”** and choose the absolute path of the
-   Python interpreter that has an admitted CastleArq Core version (`0.5.1`,
-   `0.6.0`, or `0.6.1`) installed.
+   Python interpreter that has an admitted CastleArq Core version installed.
    The choice is persisted via `QSettings`; nothing is launched until you request it.
 3. Click **“Start Core”**. If the interpreter path is invalid, Core is not
-   installed there, its version is not an admitted version (`0.5.1`, `0.6.0`,
-   or `0.6.1`), Core is unreachable,
+   installed there, its version is outside the allowlist, Core is unreachable,
    or readiness fails, the status line reports the cause with an actionable
    message (missing distribution, version mismatch, transport failure, or
    timeout) instead of starting.
@@ -290,14 +276,15 @@ Two suites exist, with different purposes:
 - **Unit and contract tests** (default):
 
   ```bash
-  python -m pytest
+  python -m pip install ".[test]"
+  QT_QPA_PLATFORM=offscreen python -m pytest
   ```
 
   Deterministic; processes, clocks, timers, and HTTP are faked or simulated.
   Tests that require Qt skip automatically when PySide6 is unavailable. The
   test extra (`pip install -e ".[test]"`) is for development only; running
   the application itself needs just the base install plus an admitted Core
-  version (`0.5.1`, `0.6.0`, or `0.6.1`).
+  version. The test extra supplies pytest and pytest-qt.
 
 - **Runtime integration tests** (opt-in only):
 
@@ -313,7 +300,9 @@ Two suites exist, with different purposes:
   authorization it launches a real, isolated CastleArq Core `0.5.1`
   installation through the real coordinator, the real Qt transport, and the
   production allowlist, and requires readiness to really reach `READY`. All
-  cases are skipped unless `CASTLEARQ_RUNTIME_IT=1` is set. That real-Core
+  cases are skipped unless `CASTLEARQ_RUNTIME_IT=1` is set. The two real-Core
+  cases take their interpreters from `CASTLEARQ_TEST_CORE_051_PYTHON` and
+  `CASTLEARQ_TEST_CORE_061_PYTHON`. That real-Core
   case validates the launch → readiness → shutdown flow and the three
   approved endpoints (`/health`, `/v1/models`, `/v1/artifacts`) against Core
   `0.5.1` and a separate case for `0.6.1`; it does not cover other Core
@@ -322,28 +311,32 @@ Two suites exist, with different purposes:
 
 ## Known limitations
 
-- **DEC-A admits three versions** — `0.5.1`, `0.6.0`, and `0.6.1` are
-  listed in `SUPPORTED_CORE_VERSIONS` (see
-  `src/castlearq_desktop/core/version_admission.py`); the allowlist defines
-  the versions admitted for readiness, but does not by itself demonstrate
-  that every listed version has been validated through real-Core integration.
-  Every other version — including newer Core releases — stays fail-closed
-  until separately audited against contract requirements and explicitly
-  added to the allowlist.
-- **Conversation persistence is not active in the standard UI composition.**
-  The SQLite store is implemented and ChatView accepts it, but MainWindow does
-  not currently inject it. Active chat history lives in the Core session and
-  is deleted when the session closes; closing the window deletes the session.
+- `P4A-01` remains **NOT REPRODUCED** with residual Qt lifecycle risk.
+  `P4A-02` is an isolated test SIGSEGV with unconfirmed cause. Validation
+  on a second machine is pending. See [known issues](docs/INCIDENCIAS.md).
+
+- Local Historiales uses `$XDG_DATA_HOME/castlearq-desktop/conversations.sqlite3`
+  or `~/.local/share/castlearq-desktop/conversations.sqlite3` if XDG is unset.
+  Reading saved turns works offline. Continuing needs fresh Core admission and
+  preserves the local UUID.
+- Observed GGUF Chat uses `CASTLEARQ_LLAMA_SERVER`,
+  `CASTLEARQ_LLAMA_SERVER_SHA256` and `CASTLEARQ_OBSERVED_CONTENT_ID` together.
+  Context and metrics depend on the reported device and session. Vulkan
+  cancellation has simulator coverage and awaits physical verification.
+- OpenVINO CPU supports cooperative cancellation and confirmed-turn metrics
+  when reported. Both OpenVINO destinations lack a context selector. GPU is
+  experimental, with cancellation and metrics disabled and device evidence
+  possibly unverified. Standalone OpenVINO inference is disabled by the
+  Desktop version capability policy.
+
 - **Managed installation is experimental and not UI-integrated.** The
   acquisition/installation services have unit tests, but no end-to-end
   managed installation through the normal application flow is claimed.
 - **OpenVINO conversion is not UI-integrated.** The conversion service has
   unit tests; those do not establish compatibility with real conversion
   tools or hardware. Inference is disabled by the current capability policy.
-- Real GGUF chat inference and hardware-specific behavior have not been
-  validated as part of this preview.
-- No bundled Linux installers (AppImage, `.deb`) are provided; installation is
-  via `pip` as described above.
+- The user installer is distributed as a `.tar.gz`. AppImage and `.deb`
+  are outside the release scope.
 - Interpreter validation is synchronous on the calling thread (bounded to
   5 seconds); non-blocking validation is a separately tracked design concern.
 - The installed-version probe used for DEC-A admission runs on a worker, so
@@ -369,7 +362,7 @@ Two suites exist, with different purposes:
 
 ## Project status
 
-Experimental Preview 0.1.1: configuration → validation → launch → observation
+Experimental Preview 0.2.0: configuration → validation → launch → observation
 → readiness → coordinated shutdown, plus the model catalog explorer, model
 acquisition through Core, the local artifact library, and real chat sessions
 against Core, are implemented and covered by a deterministic unit/contract
@@ -383,10 +376,9 @@ model/hardware support remain out of scope for this preview.
 
 Please report problems at
 [https://github.com/NicolasBruna24/CastleArq-Desktop/issues](https://github.com/NicolasBruna24/CastleArq-Desktop/issues)
-(`origin` remote verified locally). Include the Desktop version (`0.1.1`),
-the exact Core version installed, the interpreter path selected, the
-status-line message shown, and — for chat or library problems — the model id,
-artifact filename, and observed quantization/state.
+Include the Desktop and Core versions, the status-line message and, for chat
+or library problems, the model ID, format and observed state. Redact user names,
+private paths, access tokens and conversation content from any examples or logs.
 
 ## License
 

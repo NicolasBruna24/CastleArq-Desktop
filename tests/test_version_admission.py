@@ -56,9 +56,25 @@ def script_transport(health, *, models=200, artifacts=200):
 
 
 def test_supported_list_admits_candidate():
-    assert SUPPORTED_CORE_VERSIONS == frozenset({"0.5.1", "0.6.0", "0.6.1"})
-    assert CANDIDATE_VERSION == "0.6.1"
+    assert SUPPORTED_CORE_VERSIONS == frozenset(
+        {"0.5.1", "0.6.0", "0.6.1", "0.6.2"}
+    )
+    assert CANDIDATE_VERSION == "0.6.2"
     assert CANDIDATE_VERSION in SUPPORTED_CORE_VERSIONS
+
+
+@pytest.mark.parametrize(
+    ("installed", "health", "expected"),
+    [
+        ("0.6.2", "0.6.2", VersionAdmission.ADMITTED),
+        ("0.6.2", "0.6.1", VersionAdmission.INCOMPATIBLE),
+        ("0.6.1", "0.6.2", VersionAdmission.INCOMPATIBLE),
+        ("0.6.1", "0.6.1", VersionAdmission.ADMITTED),
+        ("9.9.9", "9.9.9", VersionAdmission.UNKNOWN),
+    ],
+)
+def test_exact_supported_versions_and_mismatches(installed, health, expected):
+    assert classify_version_admission(installed, health) is expected
 
 def test_strict_version_syntax():
     assert is_valid_version("0.5.1")
@@ -433,16 +449,22 @@ def test_feature_capabilities_are_separate_from_startup_allowlist():
         capabilities_for_version,
     )
 
-    assert SUPPORTED_CORE_VERSIONS == frozenset({"0.5.1", "0.6.0", "0.6.1"})
+    assert SUPPORTED_CORE_VERSIONS == frozenset(
+        {"0.5.1", "0.6.0", "0.6.1", "0.6.2"}
+    )
     assert capabilities_for_version("0.5.1").chat is True
     assert capabilities_for_version("0.5.1").chat_device is False
     assert capabilities_for_version("0.6.0").chat is True
     assert capabilities_for_version("0.6.0").chat_device is False
     assert capabilities_for_version("0.6.1").chat is True
     assert capabilities_for_version("0.6.1").chat_device is True
-    assert all(
-        not capabilities_for_version(version).openvino_inference
-        for version in SUPPORTED_CORE_VERSIONS
-    )
-    assert capabilities_for_version("0.6.2").chat is False
+    assert capabilities_for_version("0.6.2").chat is True
+    assert capabilities_for_version("0.6.2").chat_device is False
+    # OpenVINO inference is enabled only for Core 0.6.2, the admitted version
+    # verified to supply the complete integrated inference contract. Previous
+    # admitted versions keep openvino_inference=False.
+    assert capabilities_for_version("0.5.1").openvino_inference is False
+    assert capabilities_for_version("0.6.0").openvino_inference is False
+    assert capabilities_for_version("0.6.1").openvino_inference is False
+    assert capabilities_for_version("0.6.2").openvino_inference is True
     assert capabilities_for_version(None).chat_device is False

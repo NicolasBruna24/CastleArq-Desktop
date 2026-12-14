@@ -44,7 +44,7 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QRunnable, Signal
 
 from castlearq_desktop.core.contracts import TOTAL_SHUTDOWN_BUDGET_SECONDS
 from castlearq_desktop.core.lifecycle_manager import LifecycleState
@@ -52,6 +52,42 @@ from castlearq_desktop.core.lifecycle_manager import LifecycleState
 #: Nominal UI/coordination tick, in milliseconds (matches the observation
 #: cadence ratified in ADR-0002 D7). Read-only sampling of manager state.
 _TICK_INTERVAL_MS = 100
+
+
+class _ExternalAdmissionSignals(QObject):
+    finished = Signal(int, object)
+
+
+class _ExternalAdmissionProbe(QRunnable):
+    """Resolve the explicitly selected interpreter and probe Core off the UI thread."""
+
+    def __init__(self, coordinator: Any, python_path: Optional[str], generation: int):
+        super().__init__()
+        self._coordinator = coordinator
+        self._python_path = python_path
+        self._generation = generation
+        self.signals = _ExternalAdmissionSignals()
+
+    def run(self) -> None:
+        from castlearq_desktop.core.interpreter_validator import validate_python_interpreter
+        from castlearq_desktop.core.version_admission import query_installed_core_version
+
+        installed_version = None
+        if self._python_path and not getattr(self._coordinator, "private_core_check", None):
+            validation = validate_python_interpreter(
+                self._python_path, execute=self._coordinator.version_executor
+            )
+            if validation.is_valid:
+                installed_version = query_installed_core_version(
+                    self._python_path, execute=self._coordinator.version_executor
+                )
+        try:
+            admission = self._coordinator.connect_existing(
+                installed_version_provider=lambda: installed_version
+            )
+        except Exception as exc:  # fail closed; report an unclassified result
+            admission = exc
+        self.signals.finished.emit(self._generation, admission)
 
 
 class MonotonicClock:
@@ -87,6 +123,8 @@ class StartupController(QObject):
     state_changed = Signal(object)
     readiness_result = Signal(object)
     readiness_error = Signal(object)
+    start_result = Signal(object)
+    external_core_admitted = Signal(str)
     shutdown_finished = Signal(object)
 
     def __init__(
@@ -110,9 +148,32 @@ class StartupController(QObject):
         self._shutdown_terminal = False
         self._last_state: Optional[LifecycleState] = None
         self._external: bool = False
+        self._external_version: Optional[str] = None
+        self._admission_generation = 0
+        self._admission_workers: list[Any] = []
 
         self._tick_timer: Optional[Any] = None
         self._shutdown_deadline_timer: Optional[Any] = None
+
+    @property
+    def lifecycle_state(self):
+        manager = self._coordinator.manager
+        return manager.state if manager is not None else LifecycleState.NOT_STARTED
+
+    @property
+    def shutdown_state(self):
+        manager = self._coordinator.manager
+        return manager.shutdown_phase if manager is not None else None
+
+    @property
+    def pid(self):
+        manager = self._coordinator.manager
+        return manager.owned_pid if manager is not None else None
+
+    @property
+    def exit_code(self):
+        manager = self._coordinator.manager
+        return manager.last_exit_code if manager is not None else None
 
     @property
     def shutdown_complete(self) -> bool:
@@ -120,9 +181,25 @@ class StartupController(QObject):
         return self._shutdown_terminal
 
     @property
+    def private_core_listener_owned(self) -> bool:
+        from castlearq_desktop.core.private_core import owns_native_listener
+
+        manager = self._coordinator.manager
+        return bool(manager and manager.has_owned_handle and owns_native_listener(manager.owned_pid))
+
+    @property
     def installed_core_version(self) -> Optional[str]:
         """Version confirmed by the active startup coordinator, if known."""
+        if self._external and self._external_version is not None:
+            return self._external_version
         return getattr(self._coordinator, "installed_core_version", None)
+
+    @property
+    def coordinator(self) -> Any:
+        """The wrapped coordinator, for lifecycle inspection and for
+        configuration updates (e.g. the public GGUF profile) that must reach
+        the coordinator before the next start attempt."""
+        return self._coordinator
 
     # -- startup ------------------------------------------------------------
     def start(self) -> Any:
@@ -135,20 +212,48 @@ class StartupController(QObject):
             return None
         self._starting = True
 
+        # Production provides a worker pool. Read QSettings on the GUI thread,
+        # then validate/query only the explicitly selected interpreter off-thread.
+        pool = getattr(self._coordinator, "probe_pool", None)
+        if pool is not None:
+            try:
+                python_path = self._coordinator.settings.load()
+            except Exception:
+                python_path = None
+            self._admission_generation += 1
+            worker = _ExternalAdmissionProbe(
+                self._coordinator, python_path, self._admission_generation
+            )
+            worker.signals.finished.connect(self._on_external_admission)
+            self._admission_workers.append(worker)
+            pool.start(worker)
+            from castlearq_desktop.core.lifecycle_manager import OperationResult
+            return OperationResult(
+                status="pending",
+                state=(self._coordinator.manager.state
+                       if self._coordinator.manager is not None
+                       else LifecycleState.NOT_STARTED),
+                detail="Checking existing Core installation.",
+            )
+
         # External Core admission check before spawning a managed process.
         try:
-            admission = self._coordinator.connect_existing()
+            python_path = self._coordinator.settings.load()
+            admission = self._probe_existing(python_path)
         except Exception:  # noqa: BLE001
             admission = None
         status_value = getattr(getattr(admission, "status", None), "value", None)
         if status_value == "admitted":
             self._external = True
+            self._external_version = getattr(admission, "version", None)
             manager = self._coordinator.manager
             if manager is None:
                 self._coordinator._ensure_manager()
                 manager = self._coordinator.manager
             self._emit_state(manager.state if manager is not None else None)
             self._starting = False
+            if self._external_version:
+                self.external_core_admitted.emit(self._external_version)
             from castlearq_desktop.core.lifecycle_manager import OperationResult
             return OperationResult(status="ok", state=manager.state if manager is not None else None)
         # Only an unequivocal connection refused permits a managed launch.
@@ -173,6 +278,74 @@ class StartupController(QObject):
                               state=(self._coordinator.manager.state
                                      if self._coordinator.manager is not None else None),
                               error=getattr(admission, "code", None) if admission is not None else None)
+
+    def _probe_existing(self, python_path: Optional[str]) -> Any:
+        """Validate the selected interpreter and delegate version policy to Core admission."""
+        installed_version = None
+        if python_path:
+            from castlearq_desktop.core.interpreter_validator import validate_python_interpreter
+            from castlearq_desktop.core.version_admission import query_installed_core_version
+
+            validation = validate_python_interpreter(
+                python_path, execute=self._coordinator.version_executor
+            )
+            if validation.is_valid:
+                installed_version = query_installed_core_version(
+                    python_path, execute=self._coordinator.version_executor
+                )
+        return self._coordinator.connect_existing(
+            installed_version_provider=lambda: installed_version
+        )
+
+    def _on_external_admission(self, generation: int, admission: Any) -> None:
+        if generation != self._admission_generation or self._shutting_down:
+            return
+        self._admission_workers.clear()
+        if isinstance(admission, Exception):
+            status_value = None
+        else:
+            status_value = getattr(getattr(admission, "status", None), "value", None)
+        if status_value == "admitted":
+            self._external = True
+            self._external_version = getattr(admission, "version", None)
+            manager = self._coordinator.manager
+            if manager is None:
+                self._coordinator._ensure_manager()
+                manager = self._coordinator.manager
+            self._emit_state(manager.state if manager is not None else None)
+            self._starting = False
+            if self._external_version:
+                self.external_core_admitted.emit(self._external_version)
+            from castlearq_desktop.core.lifecycle_manager import OperationResult
+            self.start_result.emit(OperationResult(
+                status="ok", state=manager.state if manager is not None else None
+            ))
+            return
+        if status_value == "connection_refused":
+            self._external = False
+            self._external_version = None
+            result = self._coordinator.launch()
+            manager = self._coordinator.manager
+            self._emit_state(manager.state if manager is not None else None)
+            if getattr(result, "status", None) in ("ok", "pending"):
+                self._begin_readiness()
+                self._start_tick()
+            else:
+                self._starting = False
+            self.start_result.emit(result)
+            return
+        self._external = False
+        self._external_version = None
+        self._starting = False
+        from castlearq_desktop.core.lifecycle_manager import OperationResult
+        self.start_result.emit(OperationResult(
+            status="failed",
+            state=(self._coordinator.manager.state
+                   if self._coordinator.manager is not None
+                   else LifecycleState.NOT_STARTED),
+            error=getattr(admission, "code", None) if not isinstance(admission, Exception) else None,
+            detail=getattr(admission, "detail", "External Core admission failed."),
+        ))
 
     def _begin_readiness(self) -> None:
         # Defensive: never keep more than one live checker.

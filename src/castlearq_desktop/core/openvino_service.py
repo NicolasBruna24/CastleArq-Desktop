@@ -30,7 +30,7 @@ class OpenVINOService(QObject):
     def is_busy(self):
         return self._busy
 
-    def infer(self, model_id, prompt, device="CPU", max_tokens=8):
+    def infer(self, model_id, prompt, device="CPU", max_tokens=8, artifact_id=None, content_id=None):
         if self._busy:
             self.failed.emit("OpenVINO ocupado.")
             return
@@ -38,7 +38,16 @@ class OpenVINOService(QObject):
         self.busy_changed.emit(True)
         bridge = _OVBridge(self)
         bridge.finished.connect(self._on_finished)
-        runnable = _OVRunnable(bridge, self._client, model_id, prompt, device, max_tokens)
+        runnable = _OVRunnable(
+            bridge,
+            self._client,
+            model_id,
+            prompt,
+            device,
+            max_tokens,
+            artifact_id=artifact_id,
+            content_id=content_id,
+        )
         QThreadPool.globalInstance().start(runnable)
 
     def _on_finished(self, result, error):
@@ -52,7 +61,7 @@ class OpenVINOService(QObject):
 
 
 class _OVRunnable(QRunnable):
-    def __init__(self, bridge, client, model_id, prompt, device, max_tokens):
+    def __init__(self, bridge, client, model_id, prompt, device, max_tokens, artifact_id=None, content_id=None):
         super().__init__()
         self._bridge = bridge
         self._client = client
@@ -60,11 +69,25 @@ class _OVRunnable(QRunnable):
         self._prompt = prompt
         self._device = device
         self._max_tokens = max_tokens
+        self._artifact_id = artifact_id
+        self._content_id = content_id
         self.setAutoDelete(True)
 
     def run(self):
         try:
-            res = self._client.infer(self._model_id, self._prompt, device=self._device, max_tokens=self._max_tokens)
+            infer_kwargs: dict[str, Any] = {
+                "device": self._device,
+                "max_tokens": self._max_tokens,
+            }
+            if self._artifact_id:
+                infer_kwargs["artifact_id"] = self._artifact_id
+            if self._content_id:
+                infer_kwargs["content_id"] = self._content_id
+            res = self._client.infer(
+                self._model_id,
+                self._prompt,
+                **infer_kwargs,
+            )
         except OpenVINOClientError as exc:
             self._bridge.deliver(None, exc.user_message)
             return

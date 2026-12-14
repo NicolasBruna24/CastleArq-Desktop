@@ -1,39 +1,63 @@
-# Byte-compiled / cache
-__pycache__/
-*.py[cod]
-*$py.class
+# Modelos, pesos e inferencias (NUNCA en Git)
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.ir/
+*.bin
+models/
+ModelStore/
+origen-modelos/
 
-# Distribution / packaging
-build/
-dist/
-*.egg-info/
-*.egg
-.eggs/
-sdist/
-wheels/
-
-# Virtual environments
+# Entornos virtuales y entornos gestionados
+core-env/
+desktop-env/
+castlearq-core-*/
 .venv/
 venv/
-env/
-ENV/
 
-# Test / type-check caches
+# Cachés y temporales
+__pycache__/
+*.py[cod]
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.coverage
-.coverage.*
-htmlcov/
-coverage.xml
-.tox/
-.cache/
+*.part
+*.tmp
+*.temp
+*.bak
+*.new
+*.log
+ejecucion.lock
 
-# Tooling
-.idea/
-.vscode/
-*.swp
+# Bases SQLite de usuario y configuraciones personales
+*.sqlite3
+*.sqlite
+config.toml
+gguf-vulkan-profile.json
+perfil/
 
-# OS
-.DS_Store
-Thumbs.db
+# Credenciales y secretos
+.env
+*.pem
+credentials*
+*.netrc
+
+# Runtimes binarios y paquetes de distribución generados
+artifacts/
+dist/
+build/
+*.egg-info/
+*.tar.gz
+*.tar.gz.sha256
+*.whl
+
+# Directorios completos de evidencias históricas
+evidence/
+
+# Insumos binarios externos del paquete de distribución
+# (se restauran según docs/INSUMOS-EXTERNOS.md; nunca se versionan)
+paquete/inputs/*
+!paquete/inputs/README.md

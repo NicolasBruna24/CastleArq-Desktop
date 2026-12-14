@@ -848,3 +848,22 @@ def test_qt_event_loop_stays_responsive_while_pending():
 
     tr.stop()
     assert len(results) == 1  # cancellation finalizes exactly once
+
+
+@qt_required
+def test_qt_waits_for_private_listener_before_sending_http():
+    registry, nam, clock = [], FakeNAM(), QtClock()
+    owns_listener = False
+    transport = QtReadinessTransport(
+        "http://127.0.0.1:8000", child_observer=lambda: True,
+        api_contract=VersionAdmission.ADMITTED, clock=clock,
+        timer_factory=lambda: FakeQTimer(registry), nam=nam,
+        listener_ready=lambda: owns_listener,
+    )
+    transport.start(0.0, Deadline.starting_now(0.0))
+    assert urls(nam) == []
+    owns_listener = True
+    clock.advance(POLL_INTERVAL_SECONDS)
+    timers_with(registry, int(POLL_INTERVAL_SECONDS * 1000))[0].fire()
+    assert len(urls(nam)) == 3
+    transport.stop()

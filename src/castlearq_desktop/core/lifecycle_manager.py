@@ -19,10 +19,12 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Mapping, Optional, Protocol
 
+from castlearq_desktop.core.chat_stream import PILOT_CONTENT_ID, PILOT_MAX_TOKENS
 from castlearq_desktop.core.contracts.errors import CastleArqError, ErrorCode
 from castlearq_desktop.core.contracts.shutdown import (
     FORCED_TERMINATION_TIMEOUT_SECONDS,
@@ -70,12 +72,74 @@ class ProcessOwnershipUncertainError(ProcessSpawnError):
         self.partial_handle = partial_handle
 
 
-def build_launch_args(validated_python: str) -> List[str]:
+@dataclass(frozen=True)
+class ObservedLlamaServer:
+    executable: str
+    sha256: str
+    content_id: str | None
+    vulkan: tuple[str, str, str, str] | None = None
+    streaming: bool = False
+    general_gguf: bool = False
+
+    @classmethod
+    def from_environment(cls, environment: Mapping[str, str]) -> Optional[ObservedLlamaServer]:
+        executable = environment.get("CASTLEARQ_LLAMA_SERVER")
+        sha256 = environment.get("CASTLEARQ_LLAMA_SERVER_SHA256")
+        content_id = environment.get("CASTLEARQ_OBSERVED_CONTENT_ID")
+        vulkan_values = tuple(environment.get("CASTLEARQ_OBSERVED_VULKAN_" + field) for field in (
+            "DEVICE", "PCI", "ICD", "PLUGIN_SHA256",
+        ))
+        streaming = environment.get("CASTLEARQ_DESKTOP_STREAMING") == "1"
+        general = environment.get("CASTLEARQ_OBSERVED_VULKAN_CHAT") == "1"
+        if not (streaming or general) and all(value is None for value in (executable, sha256, content_id, *vulkan_values)):
+            return None
+        if general and (content_id is not None or streaming):
+            raise ValueError("El perfil Vulkan general no admite un modelo fijado ni el piloto SSE.")
+        if not executable or not sha256 or (not general and not content_id):
+            raise ValueError("Configura juntas CASTLEARQ_LLAMA_SERVER, CASTLEARQ_LLAMA_SERVER_SHA256 y CASTLEARQ_OBSERVED_CONTENT_ID.")
+        if not os.path.isabs(executable) or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
+            raise ValueError("CASTLEARQ_LLAMA_SERVER requiere un ejecutable local con ruta absoluta.")
+        if not all(re.fullmatch(r"[0-9a-fA-F]{64}", value) for value in (sha256, content_id) if value is not None):
+            raise ValueError("El SHA-256 del runtime y el content_id deben tener 64 dígitos hexadecimales.")
+        vulkan = None
+        if any(value is not None for value in vulkan_values):
+            device, pci, icd, plugin = vulkan_values
+            if not device or not pci or not icd or not plugin:
+                raise ValueError("Configura juntas las variables CASTLEARQ_OBSERVED_VULKAN_DEVICE, PCI, ICD y PLUGIN_SHA256.")
+            vulkan = (device, pci, icd, plugin)
+        if streaming and (content_id.lower() != PILOT_CONTENT_ID or vulkan is None or vulkan[0] != "Vulkan0"):
+            raise ValueError("El streaming exige el artefacto y dispositivo fijados del piloto GGUF.")
+        if general and vulkan is None:
+            raise ValueError("Configura un dispositivo Vulkan completo para el perfil GGUF general.")
+        return cls(executable, sha256.lower(), content_id.lower() if content_id else None, vulkan, streaming, general)
+
+
+def build_launch_args(
+    validated_python: str, observed_runtime: Optional[ObservedLlamaServer] = None,
+) -> List[str]:
     if not isinstance(validated_python, str) or not validated_python.strip():
         raise ValueError("An interpreter path must be a non-empty string.")
     if not os.path.isabs(validated_python):
         raise ValueError("An interpreter path must be absolute.")
-    return [validated_python, "-m", "castlearq.main", "serve"]
+    argv = [validated_python, "-m", "castlearq.main", "serve"]
+    if observed_runtime is not None:
+        argv.extend((
+            "--llama-server", observed_runtime.executable,
+            "--llama-server-sha256", observed_runtime.sha256,
+        ))
+        if observed_runtime.general_gguf:
+            argv.append("--observed-vulkan-chat")
+        else:
+            argv.extend(("--observed-content-id", observed_runtime.content_id))
+        if observed_runtime.vulkan is not None:
+            argv.extend(("--observed-vulkan", *observed_runtime.vulkan))
+        if observed_runtime.streaming:
+            argv.extend((
+                "--observed-chat-max-generation-tokens", str(PILOT_MAX_TOKENS),
+                "--observed-chat-operation-timeout-seconds", "240",
+                "--observed-chat-reasoning-mode", "direct",
+            ))
+    return argv
 
 
 RESULT_STATUSES = ("ok", "refused", "coalesced", "failed", "pending")
@@ -104,6 +168,8 @@ class LifecycleManager:
     _kill_sent: bool = field(default=False, repr=False)
     _last_exit_code: Optional[int] = field(default=None, repr=False)
     _last_pid: Optional[int] = field(default=None, repr=False)
+    observed_runtime: Optional[ObservedLlamaServer] = None
+    isolated_python: bool = False
 
     @property
     def has_owned_handle(self) -> bool:
@@ -113,6 +179,10 @@ class LifecycleManager:
     def last_exit_code(self) -> Optional[int]:
         """Exit code of the last observed process termination, or ``None``."""
         return self._last_exit_code
+
+    @property
+    def owned_pid(self) -> Optional[int]:
+        return getattr(self._handle, "pid", None)
 
     @property
     def last_pid(self) -> Optional[int]:
@@ -209,7 +279,9 @@ class LifecycleManager:
         if self.state is LifecycleState.START_FAILED:
             self._handle = None
         try:
-            argv = build_launch_args(validated_python)
+            argv = build_launch_args(validated_python, self.observed_runtime)
+            if self.isolated_python:
+                argv[1:1] = ["-I", "-B"]
         except ValueError as exc:
             return self._failed(LifecycleState.START_FAILED,
                                 ErrorCode.INTERPRETER_INVALID,

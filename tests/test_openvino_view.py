@@ -44,7 +44,8 @@ def test_set_models_empty(qtbot):
     assert view._model.itemText(0) == "Sin modelos OpenVINO disponibles"
     assert view._model.placeholderText() == "Selecciona un modelo OpenVINO"
     assert "artefactos OpenVINO locales" in view._status.text()
-    assert "Actualiza la biblioteca local" in view._model_status.text()
+    assert view._model_status.text() == "El selector está vacío."
+    assert view._library.text() == "Ver Biblioteca" and not view._library.isHidden()
     view._on_run()
     svc.infer.assert_not_called()
 

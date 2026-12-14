@@ -755,10 +755,10 @@ def test_tc7_cancel_readiness_during_shutdown(monkeypatch):
 # =============================================================================
 
 #: Real isolated interpreter holding exactly ``castlearq==0.5.1`` (Python 3.14).
-CORE_PYTHON = "/home/brunapc/.venvs/arq-int-0.5.1/bin/python"
+CORE_PYTHON = os.environ.get("CASTLEARQ_TEST_CORE_051_PYTHON", "")
 
 #: Real isolated interpreter holding exactly ``castlearq==0.6.1`` (Python 3.14).
-CORE_PYTHON_061 = "/home/brunapc/.venvs/castlearq-core-0.6.1/bin/python"
+CORE_PYTHON_061 = os.environ.get("CASTLEARQ_TEST_CORE_061_PYTHON", "")
 
 
 def make_recording_popen_factory(created):
@@ -818,7 +818,7 @@ def test_dec_a_admitted_real_core_reaches_ready():
         "this case requires 0.5.1 to remain in the production allowlist; "
         "revisit it together with the production allowlist decision")
     if not os.path.isfile(CORE_PYTHON):
-        pytest.skip(f"real Core interpreter missing: {CORE_PYTHON}")
+        pytest.skip("Set CASTLEARQ_TEST_CORE_051_PYTHON to an isolated Core 0.5.1 interpreter")
     assert _port_is_free(CORE_HOST, CORE_PORT), (
         f"production port {CORE_HOST}:{CORE_PORT} must be free before the "
         "real Core launch")
@@ -974,7 +974,7 @@ def test_dec_a_admitted_real_core_061_reaches_ready():
         "this case requires 0.6.1 to remain in the production allowlist; "
         "revisit it together with the production allowlist decision")
     if not os.path.isfile(CORE_PYTHON_061):
-        pytest.skip(f"real Core interpreter missing: {CORE_PYTHON_061}")
+        pytest.skip("Set CASTLEARQ_TEST_CORE_061_PYTHON to an isolated Core 0.6.1 interpreter")
     assert _port_is_free(CORE_HOST, CORE_PORT), (
         f"production port {CORE_HOST}:{CORE_PORT} must be free before the "
         "real Core launch")

@@ -1,0 +1,21 @@
+Prueba	Resultado	Evidencia
+Empaquetado reproducible (.tar.gz byte a byte idéntico en 2 corridas)	PASS (86.627.262 B / 82,61 MiB; -51,73 %)	evidence/empaquetado.log
+Auditoría recursiva de ausencia de binarios y wheels Qt/PySide6/Shiboken6 (3.933 entradas)	PASS (0 coincidencias Qt; 0 binarios fuera de OpenVINO)	evidence/auditoria-sin-qt.json
+Instalación limpia en perfil aislado descargando PySide6-Essentials 6.12.0 y shiboken6 6.12.0 desde PyPI	PASS (hashes SHA-256 verificados; 6,31 s)	evidence/instalacion-limpia-pypi.log
+Inicio gráfico X11 (xcb) mediante acceso .desktop (gio launch), icono SVG y bloqueo código 75	PASS	evidence/gui-menu.json
+Inicio automático de Core 0.10.0 sellado (/health HTTP 200) e independencia de rutas	PASS	evidence/gui-menu.json
+Biblioteca inicialmente vacía en ModelStore XDG escribible	PASS	evidence/02-biblioteca-vacia-x11.png
+Corrección de actualización de Biblioteca tras importación local GGUF sintética	PASS	evidence/05-biblioteca-importacion-sintetica-x11.png
+Panel público Chat GGUF general (Vulkan) en Hardware y runtimes	PASS	evidence/04-panel-gguf-publico-x11.png
+Persistencia de historial SQLite y vista de conversaciones recientes en Chat	PASS	evidence/06-chat-historial-x11.png
+Rechazo de wheels Qt alterados (bitflip SHA-256), versiones nuevas (6.12.1) y plataforma incompatible (aarch64)	PASS	evidence/pruebas-instalador.json
+Guardas unitarias de seguridad (hosts HTTPS PyPI, redirecciones, yanked, enlaces simbólicos)	PASS (7/7)	evidence/pruebas-instalador.json
+Gestión de error de red (--unshare-net), purga de caché corrupta y recuperación posterior	PASS	evidence/pruebas-instalador.json
+Interrupción abrupta (SIGKILL), recuperación transaccional, idempotencia y perfil opcional OpenVINO 2026.4.1	PASS	evidence/pruebas-instalador.json
+Mecanismo de sellado de Core 0.10.0 intacto y entorno desktop-env no sellado (sustituible bajo LGPL-3.0)	PASS	evidence/pruebas-instalador.json
+Rechazo de archivo llama.cpp con SHA-256 distinto al oficial b10666 de ggml-org	PASS	evidence/pruebas-instalador.json
+Desinstalación y reinstalación conservando ModelStore, historial SQLite, config.toml y perfil GGUF byte a byte	PASS	evidence/pruebas-instalador.json
+Preservación íntegra de la instalación permanente, los 4 modelos acreditados y manifiestos históricos	PASS	evidence/permanente-despues/verificacion-permanente.log
+P4A-01 (carrera histórica de ciclo de vida Qt)	NOT REPRODUCED	castlearq-desktop-0.1.1-linux-x86_64/REQUISITOS.md
+P4A-02 (SIGSEGV aislado en test_catalog_controller)	PROVISIONAL (causa no confirmada)	castlearq-desktop-0.1.1-linux-x86_64/REQUISITOS.md
+Validación en segundo equipo físico independiente	PENDIENTE	INFORME.md

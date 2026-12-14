@@ -130,6 +130,7 @@ class QtReadinessTransport(QObject):
         nam: Optional[Any] = None,
         installed_version_provider: Optional[Callable[[], Any]] = None,
         version_pending: Optional[Callable[[], bool]] = None,
+        listener_ready: Optional[Callable[[], bool]] = None,
         supported_versions: FrozenSet[str] = SUPPORTED_CORE_VERSIONS,
         request_timeout: float = READINESS_REQUEST_TIMEOUT_SECONDS,
     ) -> None:
@@ -142,6 +143,7 @@ class QtReadinessTransport(QObject):
         self._nam = nam if nam is not None else QNetworkAccessManager(self)
         self._installed_version_provider = installed_version_provider
         self._version_pending = version_pending
+        self._listener_ready = listener_ready
         self._supported_versions = supported_versions
         #: Per-request cap for readiness probes. Injectable so a test (or a
         #: future policy revision) can exercise another cap without changing
@@ -227,6 +229,9 @@ class QtReadinessTransport(QObject):
             return
         if self._deadline.is_expired(now):
             self._finish(self._timeout_result())
+            return
+        if self._listener_ready is not None and not self._listener_ready():
+            self._schedule_poll(now)
             return
         self._passes += 1
         self._active_replies = {}
@@ -404,6 +409,9 @@ class QtReadinessTransport(QObject):
                 ready=True, outcome=readiness, passes=self._passes,
                 error_code=None, deadline_expired=False))
             return
+        self._schedule_poll(now)
+
+    def _schedule_poll(self, now: float) -> None:
         delay = self._deadline.next_poll_delay(now)
         if delay <= 0.0:
             self._finish(self._timeout_result())

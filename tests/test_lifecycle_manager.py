@@ -863,3 +863,90 @@ def test_log_pass_marks_not_started_when_no_duration(caplog):
     assert "overrun=True" in caplog.text
     assert "code=READINESS_TIMEOUT" in caplog.text
     assert "ready=False" in caplog.text
+
+
+def test_owned_core_launch_carries_explicit_observed_runtime(tmp_path):
+    from castlearq_desktop.core.lifecycle_manager import ObservedLlamaServer
+
+    executable = tmp_path / "llama server"
+    executable.touch(mode=0o700)
+    observed = ObservedLlamaServer.from_environment({
+        "CASTLEARQ_LLAMA_SERVER": str(executable),
+        "CASTLEARQ_LLAMA_SERVER_SHA256": "A" * 64,
+        "CASTLEARQ_OBSERVED_CONTENT_ID": "B" * 64,
+    })
+    adapter = FakeAdapter()
+    manager = LifecycleManager(adapter, FakeClock(), observed_runtime=observed)
+    manager.start(ABS_PYTHON)
+    assert adapter.calls == [{"argv": [
+        ABS_PYTHON, "-m", "castlearq.main", "serve",
+        "--llama-server", str(executable),
+        "--llama-server-sha256", "a" * 64,
+        "--observed-content-id", "b" * 64,
+    ], "shell": False}]
+
+
+@pytest.mark.parametrize("override, match", [
+    ({"CASTLEARQ_LLAMA_SERVER_SHA256": ""}, "Configura juntas"),
+    ({"CASTLEARQ_OBSERVED_CONTENT_ID": "abc"}, "64 dígitos"),
+    ({"CASTLEARQ_LLAMA_SERVER": "llama-server"}, "ruta absoluta"),
+])
+def test_invalid_observed_runtime_configuration(tmp_path, override, match):
+    from castlearq_desktop.core.lifecycle_manager import ObservedLlamaServer
+
+    executable = tmp_path / "llama-server"
+    executable.touch(mode=0o700)
+    environment = {
+        "CASTLEARQ_LLAMA_SERVER": str(executable),
+        "CASTLEARQ_LLAMA_SERVER_SHA256": "a" * 64,
+        "CASTLEARQ_OBSERVED_CONTENT_ID": "b" * 64,
+    } | override
+    with pytest.raises(ValueError, match=match):
+        ObservedLlamaServer.from_environment(environment)
+
+
+def test_explicit_vulkan_configuration_is_forwarded_to_core(tmp_path):
+    from castlearq_desktop.core.lifecycle_manager import ObservedLlamaServer
+
+    server = tmp_path / "llama-server"
+    server.touch()
+    server.chmod(0o700)
+    environment = {
+        "CASTLEARQ_LLAMA_SERVER": str(server), "CASTLEARQ_LLAMA_SERVER_SHA256": "a"*64,
+        "CASTLEARQ_OBSERVED_CONTENT_ID": "b"*64,
+        "CASTLEARQ_OBSERVED_VULKAN_DEVICE": "Vulkan0",
+        "CASTLEARQ_OBSERVED_VULKAN_PCI": "0000:03:00.0",
+        "CASTLEARQ_OBSERVED_VULKAN_ICD": "/fixture/intel_icd.json",
+        "CASTLEARQ_OBSERVED_VULKAN_PLUGIN_SHA256": "c"*64,
+    }
+    config = ObservedLlamaServer.from_environment(environment)
+    assert build_launch_args(ABS_PYTHON, config)[-5:] == [
+        "--observed-vulkan", "Vulkan0", "0000:03:00.0", "/fixture/intel_icd.json", "c"*64,
+    ]
+    del environment["CASTLEARQ_OBSERVED_VULKAN_PCI"]
+    with pytest.raises(ValueError, match="CASTLEARQ_OBSERVED_VULKAN"):
+        ObservedLlamaServer.from_environment(environment)
+
+
+def test_general_gguf_runtime_flags_do_not_bind_a_model(tmp_path):
+    from castlearq_desktop.core.lifecycle_manager import ObservedLlamaServer, build_launch_args
+
+    executable = tmp_path / "llama server"
+    executable.touch(mode=0o700)
+    environment = {
+        "CASTLEARQ_LLAMA_SERVER": str(executable),
+        "CASTLEARQ_LLAMA_SERVER_SHA256": "a" * 64,
+        "CASTLEARQ_OBSERVED_VULKAN_CHAT": "1",
+        "CASTLEARQ_OBSERVED_VULKAN_DEVICE": "Vulkan0",
+        "CASTLEARQ_OBSERVED_VULKAN_PCI": "0000:03:00.0",
+        "CASTLEARQ_OBSERVED_VULKAN_ICD": "/driver.json",
+        "CASTLEARQ_OBSERVED_VULKAN_PLUGIN_SHA256": "b" * 64,
+    }
+    profile = ObservedLlamaServer.from_environment(environment)
+    assert profile.general_gguf and profile.content_id is None
+    argv = build_launch_args(ABS_PYTHON, profile)
+    assert "--observed-vulkan-chat" in argv
+    assert "--observed-content-id" not in argv
+    assert argv[-5:] == ["--observed-vulkan", "Vulkan0", "0000:03:00.0", "/driver.json", "b" * 64]
+    with pytest.raises(ValueError, match="modelo fijado"):
+        ObservedLlamaServer.from_environment(environment | {"CASTLEARQ_OBSERVED_CONTENT_ID": "c" * 64})

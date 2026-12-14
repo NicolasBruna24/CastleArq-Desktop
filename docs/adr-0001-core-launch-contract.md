@@ -377,4 +377,3 @@ This amendment authorizes no implementation. It does not create or define any
 work package (WP1 remains unauthorized), implements no subprocess runner,
 interpreter selection, or settings persistence, and changes no source code,
 tests, dependencies, launch invocation (D2), or error-code vocabulary (DEC-D).
-

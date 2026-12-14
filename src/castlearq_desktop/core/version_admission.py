@@ -22,7 +22,9 @@ from castlearq_desktop.core.contracts.readiness import VersionAdmission
 #: explicitly admitted after real verification against an isolated Core
 #: 0.5.1 installation (the really-installed version equals the real
 #: ``/health`` version and readiness succeeds).
-SUPPORTED_CORE_VERSIONS: FrozenSet[str] = frozenset({"0.5.1", "0.6.0", "0.6.1"})
+SUPPORTED_CORE_VERSIONS: FrozenSet[str] = frozenset(
+    {"0.5.1", "0.6.0", "0.6.1", "0.6.2"}
+)
 
 
 @dataclass(frozen=True)
@@ -41,14 +43,16 @@ def capabilities_for_version(version: Optional[str]) -> CoreCapabilities:
     return CoreCapabilities(
         chat=True,
         chat_device=version == "0.6.1",
-        # None of the admitted versions supplies the complete integrated
-        # inference contract required by Desktop's OpenVINO view.
-        openvino_inference=False,
+        # OpenVINO inference is enabled only for Core versions that have been
+        # verified to supply the complete integrated inference contract.
+        # Core 0.6.2 provides an operative /v1/openvino/infer endpoint and
+        # real inference was confirmed end-to-end; previous admitted versions
+        # keep openvino_inference=False.
+        openvino_inference=version == "0.6.2",
     )
 
-#: Version covered by the current DEC-A admission decision: ``0.5.1`` is
-#: explicitly admitted (see ``SUPPORTED_CORE_VERSIONS``).
-CANDIDATE_VERSION = "0.6.1"
+#: Version covered by the current DEC-A admission decision.
+CANDIDATE_VERSION = "0.6.2"
 
 #: Approved top-level JSON field carrying the Core version in GET /health.
 HEALTH_VERSION_FIELD = "version"

@@ -460,15 +460,15 @@ def test_view_selects_an_artifact(qapp):
     view._on_refresh()
     selected: list = []
     view.artifact_selected.connect(selected.append)
-    view._list.setCurrentRow(0)
+    view._list.setCurrentCell(0, 0)
     assert len(selected) == 1
     assert selected[0].filename == "demo.gguf"
     assert view.selected_artifact is not None
     assert view.selected_artifact.model_id == "demo-model"
-    assert "demo.gguf" in view._detail.text()
+    assert "demo.gguf" in view._detail.toPlainText()
 
 
-def test_chat_action_is_enabled_for_gguf_and_openvino_and_emits_artifact(qapp):
+def test_openvino_chat_action_requires_http_capability_but_keeps_point_inference(qapp):
     view, _ = _view(
         [
             FakeProcess(
@@ -497,39 +497,76 @@ def test_chat_action_is_enabled_for_gguf_and_openvino_and_emits_artifact(qapp):
     view.open_chat_requested.connect(chat_requested.append)
     view.open_openvino_requested.connect(openvino_requested.append)
 
-    view._list.setCurrentRow(0)
+    view._list.setCurrentCell(0, 0)
     assert view._open_chat_button.isEnabled() is True
     assert view._open_openvino_button.isEnabled() is False
     selected_gguf = view.selected_artifact
     view._open_chat_button.click()
     assert chat_requested == [selected_gguf]
 
-    view._list.setCurrentRow(1)
-    assert view._open_chat_button.isEnabled() is True
+    view._list.setCurrentCell(1, 0)
+    assert view._open_chat_button.isEnabled() is False
     assert view._open_openvino_button.isEnabled() is True
     selected_openvino = view.selected_artifact
     view._open_openvino_button.click()
     assert openvino_requested == [selected_openvino]
 
-    view._list.setCurrentRow(2)
+    view._list.setCurrentCell(2, 0)
     assert view._open_chat_button.isEnabled() is False
     assert view._open_openvino_button.isEnabled() is False
 
 
-@pytest.mark.parametrize("artifact_format", ["GGUF", "OpenVINO IR"])
-def test_missing_backend_keeps_artifact_visible_but_actions_disabled(qapp, artifact_format):
+    from castlearq_desktop.core.artifacts_client import parse_artifacts_response
+
+    view.set_http_artifacts(parse_artifacts_response({"artifacts": [{
+        "model_id": "openvino-model", "filename": "openvino_model.xml",
+        "backend": "openvino", "format": "OpenVINO IR", "state": "verified",
+        "artifact_id": "physical", "content_id": "content", "openvino_chat_devices": ["CPU", "Vulkan0"],
+    }]}))
+    view._list.setCurrentCell(0, 0)
+    assert view.selected_artifact.openvino_chat_devices == ("CPU",)
+    assert view._open_chat_button.isEnabled()
+    view._open_chat_button.click()
+    assert chat_requested[-1].artifact_id == "physical"
+
+
+@pytest.mark.parametrize(
+    ("artifact_format", "status", "eligible"),
+    [
+        ("GGUF", "downloaded", True),
+        ("OpenVINO IR", "downloaded", False),
+        ("GGUF", "failed", False),
+    ],
+)
+def test_null_backend_uses_exact_gguf_format_for_chat_only(
+    qapp, artifact_format, status, eligible
+):
     view, _ = _view([
         FakeProcess(stdout=_envelope([
-            _artifact(filename="artifact", backend=None, format=artifact_format)
+            _artifact(
+                filename="artifact", backend=None, format=artifact_format,
+                status=status,
+            )
         ]))
     ])
     view._on_refresh()
-    assert view._list.count() == 1
-    view._list.setCurrentRow(0)
+    assert view._list.rowCount() == 1
+    view._list.setCurrentCell(0, 0)
     assert view.selected_artifact is not None
     assert view.selected_artifact.backend is None
-    assert view._open_chat_button.isEnabled() is False
+    assert view._open_chat_button.isEnabled() is eligible
     assert view._open_openvino_button.isEnabled() is False
+
+
+def test_backend_field_missing_does_not_get_null_exception(qapp):
+    entry = _artifact(filename="artifact", backend=None, format="GGUF")
+    entry.pop("backend")
+    view, _ = _view([FakeProcess(stdout=_envelope([entry]))])
+    view._on_refresh()
+    view._list.setCurrentCell(0, 0)
+    assert view.selected_artifact is not None
+    assert view.selected_artifact.backend_declaration.value == "missing"
+    assert view._open_chat_button.isEnabled() is False
 
 
 def test_real_formatted_inventory_enables_actions_for_parsed_backends(qapp):
@@ -550,24 +587,29 @@ def test_real_formatted_inventory_enables_actions_for_parsed_backends(qapp):
     view.open_openvino_requested.connect(openvino_requested.append)
 
     rows_by_backend: dict[str, list[int]] = {"gguf": [], "openvino": []}
-    for row in range(view._list.count()):
-        artifact = view._list.item(row).data(Qt.UserRole)
+    for row in range(view._list.rowCount()):
+        artifact = view._list.item(row, 0).data(Qt.UserRole)
         if artifact.backend in rows_by_backend:
             rows_by_backend[artifact.backend].append(row)
 
     assert len(rows_by_backend["gguf"]) == 0
     assert len(rows_by_backend["openvino"]) == 4
 
-    for row in range(view._list.count()):
-        artifact = view._list.item(row).data(Qt.UserRole)
+    for row in range(view._list.rowCount()):
+        artifact = view._list.item(row, 0).data(Qt.UserRole)
         if artifact.backend is None:
-            view._list.setCurrentRow(row)
-            assert view._open_chat_button.isEnabled() is False
+            view._list.setCurrentCell(row, 0)
+            if artifact.format == "GGUF":
+                # GGUF + backend explícitamente null es elegible para Chat.
+                assert view._open_chat_button.isEnabled() is True
+            else:
+                # Backend nulo en formato no-GGUF no habilita Chat.
+                assert view._open_chat_button.isEnabled() is False
             assert view._open_openvino_button.isEnabled() is False
 
     for row in rows_by_backend["openvino"]:
-        view._list.setCurrentRow(row)
-        assert view._open_chat_button.isEnabled() is True
+        view._list.setCurrentCell(row, 0)
+        assert view._open_chat_button.isEnabled() is False
         assert view._open_openvino_button.isEnabled() is True
     view._open_openvino_button.click()
     assert openvino_requested[0].backend == "openvino"
@@ -578,15 +620,15 @@ def test_view_reports_unverified_artifact(qapp):
         [FakeProcess(stdout=_envelope([_artifact(status="downloaded")]))]
     )
     view._on_refresh()
-    view._list.setCurrentRow(0)
-    assert "no está verificado" in view._detail.text()
+    view._list.setCurrentCell(0, 0)
+    assert "no está verificado" in view._detail.toPlainText()
 
 
 def test_view_reports_verified_artifact(qapp):
     view, _ = _view([FakeProcess(stdout=_envelope([_artifact(status="verified")]))])
     view._on_refresh()
-    view._list.setCurrentRow(0)
-    assert "verificado por el Core" in view._detail.text()
+    view._list.setCurrentCell(0, 0)
+    assert "verificado por el Core" in view._detail.toPlainText()
 
 
 def test_view_does_not_claim_verification_for_a_failed_artifact(qapp):
@@ -605,10 +647,10 @@ def test_view_does_not_claim_verification_for_a_failed_artifact(qapp):
         ]
     )
     view._on_refresh()
-    view._list.setCurrentRow(0)
-    assert "fallido" in view._detail.text()
-    assert "no está verificado" in view._detail.text()
-    assert "File size differs" in view._detail.text()
+    view._list.setCurrentCell(0, 0)
+    assert "fallido" in view._detail.toPlainText()
+    assert "no está verificado" in view._detail.toPlainText()
+    assert "File size differs" in view._detail.toPlainText()
 
 
 def test_view_invalidate_drops_pending_results(qapp):
@@ -878,7 +920,7 @@ def test_repopulate_keeps_the_selection_without_spurious_events(qapp):
     events = _selection_events(view)
 
     view._on_finished([a_downloaded])
-    view._list.setCurrentRow(0)
+    view._list.setCurrentCell(0, 0)
     assert events == [("selected", "a.gguf")]
 
     # The same logical artifact (fresh object, now verified) plus a new one.
@@ -893,7 +935,7 @@ def test_repopulate_keeps_the_selection_without_spurious_events(qapp):
     assert view._list.currentItem() is not None
     assert view._list.currentItem().data(Qt.UserRole).filename == "a.gguf"
     assert view._list.currentRow() == 1  # restored even after moving rows
-    assert "verificado" in view._detail.text()
+    assert "verificado" in view._detail.toPlainText()
 
 
 def test_refresh_with_an_open_chat_session_keeps_conversation(qapp):
@@ -905,7 +947,7 @@ def test_refresh_with_an_open_chat_session_keeps_conversation(qapp):
     a = _installed("modelo-a", "a.gguf")
     b = _installed("modelo-b", "b.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     _open_chat_session(window)
     chat = window._chat_view
     chat._history.append("Tú: hola")
@@ -950,7 +992,7 @@ def test_successful_acquisition_selects_the_downloaded_artifact(qapp):
     window._on_acquisition_finished(_acquisition_result())
 
     assert started == [True]
-    assert lib._pending_selection == ("modelo-x", "x.gguf", None)
+    assert lib._pending_selection == ("modelo-x", "x.gguf", None, None, None)
     # Core's results arrive and contain the downloaded artifact.
     lib._on_finished(
         [_installed("modelo-a", "a.gguf"), _installed("modelo-x", "x.gguf")],
@@ -980,7 +1022,7 @@ def test_acquisition_with_an_active_session_forces_no_selection(qapp):
     lib = window._local_library
     a = _installed("modelo-a", "a.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     _open_chat_session(window)
     chat = window._chat_view
     chat._history.append("Tú: hola")
@@ -1011,7 +1053,7 @@ def test_failed_acquisition_schedules_no_selection_and_keeps_current(qapp):
     a = _installed("modelo-a", "a.gguf")
     b = _installed("modelo-b", "b.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     events: list = []
     lib.artifact_selected.connect(lambda art: events.append(art.filename))
 
@@ -1038,7 +1080,7 @@ def test_incomplete_or_absent_result_never_selects_by_approximation(qapp):
     a = _installed("modelo-a", "a.gguf")
     b = _installed("modelo-b", "b.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     events: list = []
     lib.artifact_selected.connect(lambda art: events.append(art.filename))
 
@@ -1055,7 +1097,7 @@ def test_incomplete_or_absent_result_never_selects_by_approximation(qapp):
     window._on_acquisition_finished(
         _acquisition_result(model_id="modelo-y", filename="y.gguf")
     )
-    assert lib._pending_selection == ("modelo-y", "y.gguf", None)
+    assert lib._pending_selection == ("modelo-y", "y.gguf", None, None, None)
     lib._on_finished([a, b], None)
     assert lib.selected_artifact is not None
     assert lib.selected_artifact.filename == "a.gguf"  # kept, no approximation
@@ -1075,14 +1117,14 @@ def test_removing_the_selected_artifact_emits_one_deselection(qapp):
     a = _installed("modelo-a", "a.gguf")
     b = _installed("modelo-b", "b.gguf")
     view._on_finished([a, b])
-    view._list.setCurrentRow(0)
+    view._list.setCurrentCell(0, 0)
     events = _selection_events(view)
 
     view._on_finished([b])
 
     assert view.selected_artifact is None
     assert events == [("unselected",)]
-    assert view._detail.text() == ""
+    assert view._detail.toPlainText() == ""
     assert view._list.currentItem() is None
 
 
@@ -1098,7 +1140,7 @@ def test_acquisition_while_a_query_runs_keeps_the_pending_selection(qapp):
     window._on_acquisition_finished(_acquisition_result())
 
     assert started == []  # no query was started here (refresh not assumed)
-    assert lib._pending_selection == ("modelo-x", "x.gguf", None)  # not lost
+    assert lib._pending_selection == ("modelo-x", "x.gguf", None, None, None)  # not lost
     assert lib.selected_artifact is None  # nothing applied yet
 
     # The query already in course delivers: the pending request applies.
@@ -1125,12 +1167,12 @@ def test_pending_selection_yields_to_a_session_opened_while_refreshing(qapp):
     lib = window._local_library
     a = _installed("modelo-a", "a.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)  # chat target: A
+    lib._list.setCurrentCell(0, 0)  # chat target: A
     events = _selection_events(lib)
 
     # 1) No session: auto-selection of X is scheduled; the query starts.
     window._on_acquisition_finished(_acquisition_result())
-    assert lib._pending_selection == ("modelo-x", "x.gguf", None)
+    assert lib._pending_selection == ("modelo-x", "x.gguf", None, None, None)
     assert started == [True]
 
     # 2) Before the results arrive, the user opens a session on A.
@@ -1169,12 +1211,12 @@ def test_pending_selection_applies_normally_without_a_session(qapp):
     lib = window._local_library
     a = _installed("modelo-a", "a.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     events = _selection_events(lib)
 
     window._on_acquisition_finished(_acquisition_result())
     assert started == [True]
-    assert lib._pending_selection == ("modelo-x", "x.gguf", None)
+    assert lib._pending_selection == ("modelo-x", "x.gguf", None, None, None)
     # No session is opened this time.
     assert window._chat_view.has_session is False
 
@@ -1280,7 +1322,7 @@ def test_browsing_another_catalog_model_keeps_the_chat_session(qapp):
     lib = window._local_library
     a = _installed("modelo-a", "a.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     _open_chat_session(window)
     chat = window._chat_view
     chat._history.append("Tú: hola")
@@ -1320,7 +1362,7 @@ def test_deselecting_a_catalog_model_keeps_the_chat_session(qapp):
     lib = window._local_library
     a = _installed("modelo-a", "a.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     _open_chat_session(window)
     chat = window._chat_view
     chat._history.append("Tú: hola")
@@ -1345,7 +1387,7 @@ def test_selecting_same_model_id_as_the_chat_artifact_keeps_session(qapp):
     lib = window._local_library
     a = _installed("modelo-a", "a.gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     _open_chat_session(window)
     chat = window._chat_view
     chat._history.append("Tú: hola")
@@ -1373,7 +1415,7 @@ def test_catalog_browsing_without_session_keeps_chat_startable(qapp):
     lib = window._local_library
     a = _installed("modelo-a", "a.gguf", backend="gguf")
     lib._on_finished([a])
-    lib._list.setCurrentRow(0)
+    lib._list.setCurrentCell(0, 0)
     chat = window._chat_view
     assert chat.has_session is False
     assert chat._start_button.isEnabled() is True
@@ -1393,3 +1435,154 @@ def test_catalog_browsing_without_session_keeps_chat_startable(qapp):
     assert chat._start_button.isEnabled() is True
     assert lib.selected_artifact is not None
     assert lib.selected_artifact.filename == "a.gguf"
+
+
+
+def test_http_library_shows_selectable_artifact_and_preserves_identity_over_cli(qapp):
+    from types import SimpleNamespace
+
+    view, _ = _view([])
+    entry = SimpleNamespace(
+        model_id="demo-model", filename="demo.gguf", backend="gguf", format="GGUF",
+        artifact_id="physical-artifact", content_id="a" * 64, state="downloaded",
+    )
+    view._on_started()
+    view.set_http_artifacts([entry])
+    assert view._list.rowCount() == 1
+    view._list.setCurrentCell(0, 0)
+    assert view.selected_artifact.artifact_id == "physical-artifact"
+    assert view.selected_artifact.content_id == "a" * 64
+    assert view._button.isEnabled()
+
+    view._on_started()
+    view._on_finished([])
+    assert view._list.rowCount() == 1
+    assert "1 artefacto(s)" in view._status.text()
+
+
+
+def test_http_library_worker_survives_service_destruction(qapp):
+    from types import SimpleNamespace
+
+    import shiboken6
+    from castlearq_desktop.core.artifact_library_service import ArtifactLibraryService
+
+    workers = []
+    service = ArtifactLibraryService(
+        fetch=lambda **_: b'{"artifacts":[]}',
+        thread_pool_factory=lambda: SimpleNamespace(start=workers.append),
+    )
+    delivered = []
+    service.finished.connect(lambda *_: delivered.append(True))
+    assert service.refresh()
+    service.close()
+    shiboken6.delete(service)
+    workers.pop().run()
+    assert delivered == []
+
+
+def test_closed_library_discards_query_after_its_service_is_deleted(qapp):
+    from shiboken6 import delete
+
+    workers = []
+
+    class DeferredPool:
+        def start(self, worker):
+            workers.append(worker)
+
+    def unexpected_query(*args, **kwargs):
+        pytest.fail("A queued query cannot launch Core after closing its service")
+
+    service = LocalLibraryService(
+        FakeSettings(), popen_factory=unexpected_query, thread_pool_factory=DeferredPool,
+    )
+    assert service.refresh()
+    worker, = workers
+    service.close()
+    delete(service)
+    worker.run()
+
+
+def test_library_invalidates_a_cli_reply_that_finishes_during_shutdown(qapp):
+    from shiboken6 import delete
+
+    workers = []
+
+    class DeferredPool:
+        def start(self, worker):
+            workers.append(worker)
+
+    class ClosingProcess(FakeProcess):
+        def communicate(self):
+            service.close()
+            delete(service)
+            return super().communicate()
+
+    process = ClosingProcess(stdout=_envelope([_artifact()]))
+    popen = FakePopen([process])
+    service = LocalLibraryService(
+        FakeSettings(), popen_factory=popen, thread_pool_factory=DeferredPool,
+    )
+    assert service.refresh()
+    worker, = workers
+    worker.run()
+    assert len(popen.calls) == 1
+
+
+def test_invalidated_http_worker_does_not_start_request(qapp):
+    from types import SimpleNamespace
+    from castlearq_desktop.core.artifact_library_service import ArtifactLibraryService
+
+    workers = []
+    fetches = []
+
+    def fetch(**_):
+        fetches.append(True)
+        return b'{"artifacts":[]}'
+
+    service = ArtifactLibraryService(
+        fetch=fetch, thread_pool_factory=lambda: SimpleNamespace(start=workers.append),
+    )
+    assert service.refresh()
+    stale, = workers
+    workers.clear()
+    service.invalidate()
+    assert service.refresh()
+    current, = workers
+    received = []
+    service.finished.connect(lambda artifacts, error: received.append((artifacts, error)))
+
+    stale.run()
+    assert service.is_busy
+    current.run()
+
+    assert fetches == [True]
+    assert received == [((), None)]
+    assert not service.is_busy
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_http_worker_does_not_emit_on_destroyed_bridge_after_close(qapp, fails):
+    from types import SimpleNamespace
+    from shiboken6 import delete
+    from castlearq_desktop.core.artifact_library_service import ArtifactLibraryService
+
+    workers = []
+
+    def fetch(**_):
+        # The request was already active when the service closed. Simulate
+        # Qt disposing of the native source before the request returns.
+        service.close()
+        service.close()
+        delete(worker._bridge)
+        delete(service)
+        if fails:
+            raise OSError("late transport failure")
+        return b'{"artifacts":[]}'
+
+    service = ArtifactLibraryService(
+        fetch=fetch, thread_pool_factory=lambda: SimpleNamespace(start=workers.append),
+    )
+    assert service.refresh()
+    worker, = workers
+    worker.run()

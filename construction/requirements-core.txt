@@ -1,0 +1,5 @@
+# Wheels oficiales de PyPI, CPython 3.14 en Linux x86_64.
+# Verificar con pip --require-hashes --only-binary=:all: --no-deps.
+
+# https://files.pythonhosted.org/packages/8b/15/a7df91bf19c7cf4befde9315b73098408790768116818644fec2d945803a/castlearq-0.10.0-py3-none-any.whl
+castlearq==0.10.0 --hash=sha256:15e1098052f267a22981df2b3609958691cc04cdb0169574e717364327f622d7

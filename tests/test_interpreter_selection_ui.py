@@ -137,7 +137,7 @@ def test_updates_import_failure_uses_fallback(app, fake_settings, monkeypatch) -
         interpreter_settings=InterpreterSettingsStore(fake_settings))
     try:
         assert window._update_controller is None
-        assert window._updates_section.text() == "Updates unavailable."
+        assert window._updates_section.text() == "Consulta de versiones públicas no disponible."
     finally:
         window.close()
 

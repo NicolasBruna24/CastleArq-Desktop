@@ -36,16 +36,18 @@ import os
 import sys
 from typing import List, Optional
 
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QLockFile, QThreadPool, QTimer
 from PySide6.QtWidgets import QApplication
 
 from castlearq_desktop import APP_NAME, ORGANIZATION_DOMAIN, ORGANIZATION_NAME
 from castlearq_desktop.core.contracts import VersionAdmission
 from castlearq_desktop.core.interpreter_settings import create_interpreter_settings
 from castlearq_desktop.core.lifecycle_manager import LifecycleState
+from castlearq_desktop.core.lifecycle_manager import ObservedLlamaServer
 from castlearq_desktop.core.startup_controller import MonotonicClock, StartupController
 from castlearq_desktop.core.startup_coordinator import CoreStartupCoordinator
 from castlearq_desktop.ui.main_window import MainWindow
+from castlearq_desktop.ui.styles import apply_app_theme
 
 
 def create_application(argv: Optional[List[str]] = None) -> QApplication:
@@ -59,6 +61,7 @@ def create_application(argv: Optional[List[str]] = None) -> QApplication:
     app.setOrganizationName(ORGANIZATION_NAME)
     app.setOrganizationDomain(ORGANIZATION_DOMAIN)
     app.setApplicationName(APP_NAME)
+    apply_app_theme(app)
     return app
 
 
@@ -195,6 +198,38 @@ def _configure_readiness_debug_logging() -> None:
             pass
 
 
+def _resolve_public_gguf_runtime(observed_runtime):
+    """Resolve the persisted public GGUF/Vulkan profile, when one exists.
+
+Composition helper used only when no private environment-driven observed
+runtime is configured: it loads the single profile persisted under the XDG
+configuration convention and revalidates it against the installed runtime.
+Returns ``(observed_runtime, store, issues)``. An unconfigured, disabled,
+invalid, or unreadable profile never activates: the runtime stays ``None``
+and every issue is reported, while Core and the non-inference features keep
+working. A private runtime is returned untouched and the public store is
+never consulted.
+    """
+    if observed_runtime is not None:
+        return observed_runtime, None, []
+    from castlearq_desktop.core.gguf_profile import (
+        GgufProfileStore,
+        GgufProfileStoreError,
+        resolve_saved_profile,
+    )
+
+    store = GgufProfileStore.for_desktop()
+    try:
+        saved_profile = store.load()
+    except GgufProfileStoreError as error:
+        print(error, file=sys.stderr)
+        saved_profile = None
+    runtime, issues = resolve_saved_profile(saved_profile)
+    for issue in issues:
+        print(f"Perfil GGUF/Vulkan no activado: {issue}", file=sys.stderr)
+    return runtime, store, list(issues)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Run the application shell and return a process exit code.
 
@@ -208,9 +243,56 @@ def main(argv: Optional[List[str]] = None) -> int:
     if os.environ.get("CASTLEARQ_READINESS_DEBUG") == "1":
         _configure_readiness_debug_logging()
 
+    try:
+        observed_runtime = ObservedLlamaServer.from_environment(os.environ)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+    # Public route for the general observed-Vulkan GGUF chat: when no private
+    # (environment-driven) observed runtime is configured, resolve the single
+    # persisted public profile. An invalid profile never activates: Core starts
+    # without it and every non-inference feature stays available.
+    observed_runtime, gguf_profile_store, gguf_profile_issues = (
+        _resolve_public_gguf_runtime(observed_runtime)
+    )
+
     app = create_application(argv)
 
     settings = create_interpreter_settings()
+    private_core_python = os.environ.get("CASTLEARQ_DESKTOP_PRIVATE_CORE_PYTHON")
+    private_core_version = "0.10.0" if private_core_python is not None else None
+    pin = os.environ.get("CASTLEARQ_DESKTOP_MODEL_HUB_PIN")
+    core_check = None
+    private_identity = None
+    private_lock = None
+    if (private_core_python is None) != (pin is None):
+        print("El perfil privado requiere el intérprete y el manifiesto del Core autorizado.", file=sys.stderr)
+        return 2
+    if pin is not None:
+        from functools import partial
+        from castlearq_desktop.core.private_core import CANDIDATE_SEAL, verify_candidate
+
+        core_check = partial(verify_candidate, pin, CANDIDATE_SEAL, private_core_python)
+        try:
+            private_identity = core_check()
+        except (OSError, ValueError, KeyError, TypeError):
+            print("La instalación del Core privado no coincide con el candidato autorizado.", file=sys.stderr)
+            return 2
+    if private_core_python is not None:
+        if not os.path.isabs(private_core_python) or not os.access(private_core_python, os.X_OK):
+            print("El intérprete privado de Core no es ejecutable.", file=sys.stderr)
+            return 2
+        # Hold the verified candidate's lock across admission, launch and close.
+        # Two Desktop processes must not both see an unoccupied port and race to launch.
+        lock_path = os.path.join(os.path.dirname(pin), ".private-desktop.lock")
+        private_lock = QLockFile(lock_path)
+        private_lock.setStaleLockTime(0)
+        if not private_lock.tryLock(0):
+            print("No se pudo reservar el candidato privado. Comprueba si su Desktop ya está abierto.",
+                  file=sys.stderr)
+            return 2
+        settings.save(private_core_python)
     clock = MonotonicClock()
     # DEC-A (conservative admission): the static input stays NOT_EVALUATED
     # (fail-closed); per-pass dynamics engage through the coordinator's
@@ -228,10 +310,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         clock=clock,
         api_contract=VersionAdmission.NOT_EVALUATED,
         probe_pool=QThreadPool.globalInstance(),
+        observed_runtime=observed_runtime,
+        private_core_python=private_core_python,
+        private_core_check=core_check,
+        **({"supported_versions": frozenset({private_core_version})} if private_core_version else {}),
     )
     controller = StartupController(coordinator)
 
-    window = MainWindow(interpreter_settings=settings, controller=controller)
+    auto_start = private_identity is not None and os.environ.get("CASTLEARQ_DESKTOP_AUTOSTART") == "1"
+    window = MainWindow(
+        interpreter_settings=settings, controller=controller,
+        observed_content_id=observed_runtime.content_id if observed_runtime else None,
+        private_core_version=private_core_version,
+        private_identity=private_identity, auto_start=auto_start,
+        model_hub=core_check is not None,
+        streaming_profile=observed_runtime is not None and observed_runtime.streaming,
+        general_gguf_profile=observed_runtime is not None and observed_runtime.general_gguf,
+        gguf_profile_store=gguf_profile_store,
+        gguf_profile_issues=gguf_profile_issues,
+    )
 
     exit_code = [0]
 
@@ -242,7 +339,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     controller.shutdown_finished.connect(_on_shutdown_finished)
 
     window.show()
-    app.exec()
+    if auto_start:
+        QTimer.singleShot(0, window, window._on_start)
+    try:
+        app.exec()
+    finally:
+        if private_lock is not None:
+            private_lock.unlock()
     return exit_code[0]
 
 

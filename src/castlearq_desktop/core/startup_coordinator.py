@@ -48,7 +48,7 @@ from castlearq_desktop.core.readiness_client import urllib_transport  # noqa: F4
 from castlearq_desktop.core.readiness_client import ProbeObservation  # noqa: F401
 from castlearq_desktop.core.interpreter_settings import InterpreterSettingsStore
 from castlearq_desktop.core.interpreter_validator import validate_python_interpreter
-from castlearq_desktop.core.lifecycle_manager import LifecycleManager
+from castlearq_desktop.core.lifecycle_manager import LifecycleManager, ObservedLlamaServer
 from castlearq_desktop.core.lifecycle_manager import LifecycleState
 from castlearq_desktop.core.lifecycle_observer import LifecycleObserver
 from castlearq_desktop.core.readiness_client import HttpProbeResponse
@@ -106,6 +106,9 @@ class CoreStartupCoordinator:
     #: blocks the GUI thread on the 5 s subprocess.
     probe_pool: Optional[Any] = None
     managed_environment_provider: Optional[Callable[[], Any]] = None
+    observed_runtime: Optional[ObservedLlamaServer] = None
+    private_core_python: Optional[str] = None
+    private_core_check: Optional[Callable[[], None]] = None
     observer: Optional[LifecycleObserver] = field(default=None, init=False)
     spawn_calls: int = field(default=0, init=False)
     _last_readiness_result: Optional[Any] = field(default=None, init=False)
@@ -144,7 +147,8 @@ class CoreStartupCoordinator:
         if self.manager is None:
             self.manager = LifecycleManager(
                 adapter=_CountingAdapter(self, self.popen_factory),
-                clock=self.clock)
+                clock=self.clock, observed_runtime=self.observed_runtime,
+                isolated_python=self.private_core_check is not None)
         return self.manager
 
     def _ensure_observer(self) -> LifecycleObserver:
@@ -174,12 +178,16 @@ class CoreStartupCoordinator:
         discover = (self.managed_environment_provider
                     if self.managed_environment_provider is not None
                     else discover_managed_environment)
-        managed_result = discover()
-        self._launch_managed_result = managed_result
+        managed_result = None if self.private_core_python else discover()
+        if not self.private_core_python:
+            self._launch_managed_result = managed_result
 
         from castlearq_desktop.core.managed_environment import ManagedEnvironmentStatus
         status = getattr(managed_result, "status", None)
-        if status is ManagedEnvironmentStatus.VALID:
+        if self.private_core_python:
+            python = self.private_core_python
+            configured = True
+        elif status is ManagedEnvironmentStatus.VALID:
             managed_python = getattr(managed_result, "python_path", None)
             python = str(managed_python) if managed_python is not None else None
             configured = False
@@ -202,6 +210,15 @@ class CoreStartupCoordinator:
                                    error=error, detail=str(error),
                                    context=dict(error.technical_context))
 
+        if self.private_core_check is not None:
+            try:
+                self.private_core_check()
+            except (OSError, ValueError, KeyError, TypeError):
+                detail = "La instalación del Core privado no coincide con el candidato autorizado."
+                error = CastleArqError(ErrorCode.API_CONTRACT_INCOMPATIBLE, detail, {})
+                return OperationResult(status="failed", state=LifecycleState.NOT_STARTED,
+                                       error=error, detail=detail)
+
         outcome = (self.validator(python) if self.validator is not None
                    else validate_python_interpreter(python))
         if not outcome.is_valid:
@@ -215,6 +232,8 @@ class CoreStartupCoordinator:
 
         self._launch_python = python
         manager = self._ensure_manager()
+        if self.private_core_check is not None:
+            manager.discard_terminated_handle()
         result = manager.start(python)
 
         # Only start periodic observation when the launch requires tracking the
@@ -454,8 +473,21 @@ class CoreStartupCoordinator:
         manager = self._ensure_manager()
         assert manager is not None
         start = self.clock.monotonic() if now is None else float(now)
-        active = deadline if deadline is not None else Deadline.starting_now(start)
+        active = deadline
+        if active is None:
+            if self.observed_runtime is not None and self.observed_runtime.streaming:
+                # Core verifies the 27B artifact and Direct runtime files before opening its socket.
+                active = Deadline.starting_now(start, total_seconds=90)
+            else:
+                active = Deadline.starting_now(start)
         timer_factory = self.timer_factory if self.timer_factory is not None else QTimer
+        listener_ready = None
+        if self.private_core_check is not None:
+            from castlearq_desktop.core.private_core import owns_native_listener
+
+            def listener_ready():
+                return manager.has_owned_handle and owns_native_listener(manager.owned_pid)
+
         transport = QtReadinessTransport(
             default_base_url(),
             child_observer=self._liveness,
@@ -465,6 +497,7 @@ class CoreStartupCoordinator:
             nam=self.qt_nam,
             installed_version_provider=self._installed_version,
             version_pending=self._version_pending,
+            listener_ready=listener_ready,
             supported_versions=self.supported_versions,
         )
         # Retained so a delivered version can resume a held pass. Replaced by
@@ -479,6 +512,23 @@ class CoreStartupCoordinator:
 # Part 1: signature, docstring, imports, base_url, transport, probes.
 # This file is a fragment; do not run it directly.
 
+    def _check_private_port(self) -> ConnectionAdmission:
+        from castlearq_desktop.core.contracts.port_conflict import CORE_HOST, CORE_PORT
+
+        try:
+            with socket.create_connection((CORE_HOST, CORE_PORT), timeout=0.5):
+                pass
+        except ConnectionRefusedError:
+            status, code = ConnectionAdmissionStatus.CONNECTION_REFUSED, None
+            detail = "El puerto local rechazó la conexión de comprobación."
+        except OSError:
+            status, code = ConnectionAdmissionStatus.NOT_EVALUATED, ErrorCode.API_PROBE_FAILED
+            detail = "No se pudo comprobar que el puerto local esté libre."
+        else:
+            status, code = ConnectionAdmissionStatus.INCOMPATIBLE_VERSION, ErrorCode.API_CONTRACT_INCOMPATIBLE
+            detail = "El puerto local ya responde. Desktop requiere un servidor privado administrado."
+        return ConnectionAdmission(status, code, VersionAdmission.NOT_EVALUATED, None, detail)
+
     def connect_existing(
         self,
         *,
@@ -489,7 +539,8 @@ class CoreStartupCoordinator:
     ) -> ConnectionAdmission:
         """Check if a compatible Core instance is already running (Desktop).
 
-        Probes the Core HTTP endpoints (/health, /v1/models, /v1/artifacts) using
+        For the private profile, only check whether the fixed port is occupied.
+        The public profile probes /health, /v1/models and /v1/artifacts using
         the configured transport without launching any process.
 
         Version admission uses the central DEC-A classifier over the remote Core
@@ -504,6 +555,9 @@ class CoreStartupCoordinator:
         carries the DEC-A classification; *version* is the version observed in
         GET /health when present.
         """
+        if self.private_core_check is not None:
+            return self._check_private_port()
+
         from castlearq_desktop.core.contracts.readiness import (
             HEALTH_PATH,
             MODELS_PATH,

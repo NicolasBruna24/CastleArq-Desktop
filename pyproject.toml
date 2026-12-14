@@ -1,16 +1,16 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "castlearq-desktop"
-version = "0.1.1"
+version = "0.2.0"
 description = "Linux-first PySide6 desktop application for managing the CastleArq Core process lifecycle (experimental developer preview)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
-    "PySide6>=6.5",
+    "PySide6-Essentials>=6.5",
     # DEC-UD-1 (Core Update Discovery v1): PEP 440 version comparison. The
     # lower bound is the newest packaging release verified at implementation
     # time in the project environment; its Requires-Python (>=3.9) covers
@@ -22,7 +22,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
-    "pytest>=8",
+    "pytest==9.1.1",
+    "pytest-qt==4.5.0",
 ]
 
 [project.scripts]
@@ -39,3 +40,6 @@ exclude-package-data = { "*" = ["*.bak*", "*.new", "*.o"] }
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.setuptools.package-data]
+castlearq_desktop = ["assets/*.svg"]

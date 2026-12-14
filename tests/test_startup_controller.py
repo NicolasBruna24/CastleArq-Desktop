@@ -656,7 +656,7 @@ def test_start_failure_without_error_or_code_is_graceful(qt_app):
                         controller=StubController())
     try:
         window._on_start()  # error is None -> safe fallback, no exception
-        assert window._status_label.text() == "Core: start failed."
+        assert window._status_label.text() == "No se pudo iniciar Core."
 
         # An error-like object without a usable code is also tolerated.
         window._controller = SimpleNamespace(
@@ -667,7 +667,7 @@ def test_start_failure_without_error_or_code_is_graceful(qt_app):
             shutdown_complete=False,
         )
         window._on_start()
-        assert "start failed" in window._status_label.text()
+        assert "No se pudo iniciar Core" in window._status_label.text()
     finally:
         window.close()
 

@@ -9,10 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QSplitter, QListWidget, QStackedWidget, QWidget
+from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
 
 from castlearq_desktop.core.interpreter_settings import InterpreterSettingsStore
 from castlearq_desktop.ui.main_window import MainWindow
+from castlearq_desktop.ui.shell import Sidebar, Workspace
 
 
 class _FakeSettings:
@@ -48,11 +49,9 @@ def test_navigation_structure(app) -> None:
     window = _window(app)
     try:
         central = window.centralWidget()
-        assert isinstance(central, QSplitter)
-        assert central.count() == 2
-        sidebar = central.widget(0)
-        assert isinstance(sidebar, QListWidget)
-        stacked = central.widget(1)
+        assert isinstance(central, Workspace)
+        assert isinstance(window._sidebar, Sidebar)
+        stacked = window._stacked
         assert isinstance(stacked, QStackedWidget)
         assert stacked.count() == 7
         assert stacked.currentIndex() == 0
@@ -64,7 +63,7 @@ def test_navigation_all_pages_accessible(app) -> None:
     """Verify all 7 pages are accessible through navigation."""
     window = _window(app)
     try:
-        stacked = window.centralWidget().widget(1)
+        stacked = window._stacked
         for i in range(stacked.count()):
             widget = stacked.widget(i)
             assert widget is not None
@@ -77,7 +76,7 @@ def test_navigation_preserves_core_state(app) -> None:
     """Verify changing pages does not duplicate core state."""
     window = _window(app)
     try:
-        stacked = window.centralWidget().widget(1)
+        stacked = window._stacked
         for _ in range(3):
             stacked.setCurrentIndex(0)
             stacked.setCurrentIndex(6)
@@ -123,14 +122,14 @@ def test_library_actions_navigate_and_apply_openvino_selection(app) -> None:
         )
         window._local_library._populate([gguf, openvino])
 
-        window._local_library._list.setCurrentRow(0)
+        window._local_library._list.setCurrentCell(0, 0)
         assert window._local_library._open_chat_button.isEnabled() is True
         window._local_library._open_chat_button.click()
         assert window._stacked.currentIndex() == 3
         assert window._sidebar.currentRow() == 3
         assert window._chat_view._artifact is gguf
 
-        window._local_library._list.setCurrentRow(1)
+        window._local_library._list.setCurrentCell(1, 0)
         assert window._local_library._open_openvino_button.isEnabled() is True
         window._local_library._open_openvino_button.click()
         assert window._stacked.currentIndex() == 5
@@ -169,27 +168,27 @@ def test_real_formatted_inventory_reaches_chat_and_openvino(app) -> None:
         window._local_library._populate(artifacts)
 
         def find_row(backend: str) -> int:
-            for row in range(window._local_library._list.count()):
-                item = window._local_library._list.item(row)
+            for row in range(window._local_library._list.rowCount()):
+                item = window._local_library._list.item(row, 0)
                 if item.data(Qt.UserRole).backend == backend:
                     return row
             raise AssertionError(f"no artifact found for backend {backend}")
 
         assert not any(
-            window._local_library._list.item(row).data(Qt.UserRole).backend == "gguf"
-            for row in range(window._local_library._list.count())
+            window._local_library._list.item(row, 0).data(Qt.UserRole).backend == "gguf"
+            for row in range(window._local_library._list.rowCount())
         )
         unclassified_row = next(
-            row for row in range(window._local_library._list.count())
-            if window._local_library._list.item(row).data(Qt.UserRole).backend is None
+            row for row in range(window._local_library._list.rowCount())
+            if window._local_library._list.item(row, 0).data(Qt.UserRole).backend is None
         )
-        window._local_library._list.setCurrentRow(unclassified_row)
+        window._local_library._list.setCurrentCell(unclassified_row, 0)
         assert window._local_library._open_chat_button.isEnabled() is False
         assert window._local_library._open_openvino_button.isEnabled() is False
 
         openvino_row = find_row("openvino")
-        window._local_library._list.setCurrentRow(openvino_row)
-        selected_openvino = window._local_library._list.item(openvino_row).data(
+        window._local_library._list.setCurrentCell(openvino_row, 0)
+        selected_openvino = window._local_library._list.item(openvino_row, 0).data(
             Qt.UserRole
         )
         window._local_library._open_openvino_button.click()
@@ -401,7 +400,7 @@ def test_runtime_page_accessible(app):
     """Verify the Runtime/diagnóstico page exists and has its main labels."""
     window = _window(app)
     try:
-        stacked = window.centralWidget().widget(1)
+        stacked = window._stacked
         assert stacked.count() == 7
         runtime_page = stacked.widget(4)
         assert runtime_page is not None
@@ -418,12 +417,12 @@ def test_navigate_to_runtime_updates_visible_labels(app):
     """Navigating to the Runtime page refreshes visible label text."""
     window = _window(app)
     try:
-        stacked = window.centralWidget().widget(1)
+        stacked = window._stacked
         stacked.setCurrentIndex(4)
         window._on_sidebar_page_changed(4)
-        assert window._runtime_lifecycle_label.text() == "sin información registrada"
-        assert window._runtime_shutdown_label.text() == "sin información registrada"
-        assert window._runtime_shutdown_complete_label.text() == "sin información registrada"
+        assert window._runtime_lifecycle_label.text() == "Sin proceso administrado"
+        assert window._runtime_shutdown_label.text() == "Sin cierre solicitado"
+        assert window._runtime_shutdown_complete_label.text() == "Sin comprobar"
     finally:
         window.close()
 
@@ -433,16 +432,16 @@ def test_runtime_view_no_controller_no_exception(app):
     works without exceptions and shows default text."""
     window = _window(app)
     try:
-        stacked = window.centralWidget().widget(1)
+        stacked = window._stacked
         stacked.setCurrentIndex(4)
         window._on_sidebar_page_changed(4)
-        assert window._runtime_lifecycle_label.text() == "sin información registrada"
-        assert window._runtime_shutdown_label.text() == "sin información registrada"
-        assert window._runtime_pid_label.text() == "sin información registrada"
-        assert window._runtime_exit_code_label.text() == "sin información registrada"
-        assert window._runtime_shutdown_complete_label.text() == "sin información registrada"
-        assert window._runtime_readiness_label.text() == "sin información registrada"
-        assert window._runtime_readiness_error_label.text() == "sin información registrada"
+        assert window._runtime_lifecycle_label.text() == "Sin proceso administrado"
+        assert window._runtime_shutdown_label.text() == "Sin cierre solicitado"
+        assert window._runtime_pid_label.text() == "Sin PID asignado"
+        assert window._runtime_exit_code_label.text() == "Sin salida registrada"
+        assert window._runtime_shutdown_complete_label.text() == "Sin comprobar"
+        assert window._runtime_readiness_label.text() == "Sin comprobar"
+        assert window._runtime_readiness_error_label.text() == "Sin fallos registrados"
     finally:
         window.close()
 
@@ -460,8 +459,8 @@ def test_readiness_labels_show_known_info(app):
 
         window._update_runtime_view()
 
-        assert "no listo" in window._runtime_readiness_label.text()
-        assert "Último error de readiness" in window._runtime_readiness_error_label.text()
+        assert window._runtime_readiness_label.text() == "No listo"
+        assert window._runtime_readiness_error_label.text() == "probe failed"
     finally:
         window.close()
 
@@ -474,7 +473,7 @@ def test_shutdown_complete_true_label(app):
     window = MainWindow(interpreter_settings=store, controller=controller)
     try:
         window._update_runtime_view()
-        assert "Shutdown completo: sí." in window._runtime_shutdown_complete_label.text()
+        assert window._runtime_shutdown_complete_label.text() == "Completado"
     finally:
         window.close()
 
@@ -487,7 +486,7 @@ def test_shutdown_complete_false_label(app):
     window = MainWindow(interpreter_settings=store, controller=controller)
     try:
         window._update_runtime_view()
-        assert "Shutdown completo: no completado." in window._runtime_shutdown_complete_label.text()
+        assert window._runtime_shutdown_complete_label.text() == "Sin completar"
     finally:
         window.close()
 
@@ -497,7 +496,7 @@ def test_navigation_no_http_or_process(app):
     create HTTP clients/timers."""
     window = _window(app)
     try:
-        stacked = window.centralWidget().widget(1)
+        stacked = window._stacked
         for _ in range(3):
             for i in range(stacked.count()):
                 stacked.setCurrentIndex(i)
@@ -517,8 +516,8 @@ def test_library_refresh_propagates_only_ambiguous_openvino_model_ids(app):
         window._on_local_library_finished(
             [
                 LocalArtifact("unique", "unique.xml", backend="openvino", format="OpenVINO IR"),
-                LocalArtifact("shared", "shared.xml", backend="openvino", format="OpenVINO IR"),
-                LocalArtifact("shared", "shared.gguf", backend="gguf", format="GGUF"),
+                LocalArtifact("shared", "shared-a.xml", backend="openvino", format="OpenVINO IR"),
+                LocalArtifact("shared", "shared-b.xml", backend="openvino", format="OpenVINO IR"),
             ]
         )
         view = window._openvino_view
@@ -569,7 +568,7 @@ def test_core_capabilities_start_disabled_until_readiness(app):
 def test_readiness_rebuilds_capabilities_for_confirmed_version(
     app, version, device_supported
 ):
-    from castlearq_desktop.core.download_service import LocalArtifact
+    from castlearq_desktop.core.download_service import LocalArtifact, StoreState
 
     window = _window(app)
     try:
@@ -578,13 +577,18 @@ def test_readiness_rebuilds_capabilities_for_confirmed_version(
         )
         window._on_readiness_result(SimpleNamespace(ready=True, error_code=None))
         window._chat_view.set_artifact(
-            LocalArtifact("m", "m.xml", backend="openvino")
+            LocalArtifact("m", "m.gguf", backend="gguf", format="GGUF", state=StoreState.VERIFIED)
         )
         assert window._confirmed_core_version == version
         assert window._chat_view._chat_supported is True
         assert window._chat_view._start_button.isEnabled() is True
         assert window._chat_view._chat_device_supported is device_supported
-        assert window._chat_view._device_combo.isHidden() is (not device_supported)
+        assert window._chat_view._device_combo.isHidden() is True
+        window._chat_view.set_artifact(
+            LocalArtifact("m", "m.xml", backend="openvino", format="OpenVINO IR", state=StoreState.VERIFIED)
+        )
+        assert window._chat_view._start_button.isEnabled() is False
+        assert window._chat_view._device_combo.isHidden() is True
         assert window._openvino_view._inference_supported is False
         assert window._openvino_view._run.isEnabled() is False
     finally:
@@ -613,7 +617,7 @@ def test_readiness_with_unknown_version_keeps_all_capabilities_disabled(app):
 
 
 def test_new_start_invalidates_capabilities_then_readiness_rebuilds_them(app):
-    from castlearq_desktop.core.download_service import LocalArtifact
+    from castlearq_desktop.core.download_service import LocalArtifact, StoreState
 
     controller = SimpleNamespace(
         installed_core_version="0.6.1",
@@ -625,9 +629,11 @@ def test_new_start_invalidates_capabilities_then_readiness_rebuilds_them(app):
     try:
         window._on_readiness_result(SimpleNamespace(ready=True, error_code=None))
         window._chat_view.set_artifact(
-            LocalArtifact("m", "m.xml", backend="openvino")
+            LocalArtifact("m", "m.gguf", backend="gguf", format="GGUF", state=StoreState.VERIFIED)
         )
-        assert window._chat_view._device_combo.isHidden() is False
+        assert window._chat_view._start_button.isEnabled() is True
+        assert window._chat_view._chat_device_supported is True
+        assert window._chat_view._device_combo.isHidden() is True
 
         window._on_start()
         assert window._confirmed_core_version is None
@@ -648,7 +654,7 @@ def test_new_start_invalidates_capabilities_then_readiness_rebuilds_them(app):
 
 @pytest.mark.parametrize("readiness_failure", ["not_ready", "timeout", "cancelled"])
 def test_readiness_failure_clears_previous_capabilities(app, readiness_failure):
-    from castlearq_desktop.core.download_service import LocalArtifact
+    from castlearq_desktop.core.download_service import LocalArtifact, StoreState
 
     window = _window(app)
     try:
@@ -657,7 +663,7 @@ def test_readiness_failure_clears_previous_capabilities(app, readiness_failure):
         )
         window._on_readiness_result(SimpleNamespace(ready=True, error_code=None))
         window._chat_view.set_artifact(
-            LocalArtifact("m", "m.xml", backend="openvino")
+            LocalArtifact("m", "m.gguf", backend="gguf", format="GGUF", state=StoreState.VERIFIED)
         )
         assert window._chat_view._chat_device_supported is True
 
@@ -736,5 +742,260 @@ def test_lifecycle_invalidation_retires_chat_even_while_open_is_pending(app):
         assert window._chat_view._session_id is None
         assert window._chat_view._start_button.isEnabled() is False
         assert window._chat_view._send_button.isEnabled() is False
+    finally:
+        window.close()
+
+
+def test_close_waits_for_owned_run_worker_and_discards_its_late_output(app):
+    from castlearq_desktop.core.download_service import LocalArtifact, StoreState
+    from castlearq_desktop.core.run_client import CoreRunClient
+
+    window = _window(app)
+    service = window._chat_service
+    workers = []
+    service._thread_pool_factory = lambda: SimpleNamespace(start=workers.append)
+    service._run_client = CoreRunClient(transport=lambda *_: (
+        200, b'{"model_id":"demo","output":"no publicar"}',
+    ))
+    shutdown = []
+    controller = SimpleNamespace(shutdown_complete=False, request_shutdown=lambda: shutdown.append(True))
+    window._controller = controller
+    window._on_external_core_admitted("0.6.2")
+    view = window._chat_view
+    view.set_artifact(LocalArtifact("demo", "demo.gguf", content_id="a" * 64, backend="gguf",
+                                   format="GGUF", state=StoreState.VERIFIED))
+    view._prompt.setPlainText("mensaje")
+    view._run_button.click()
+    try:
+        assert service.is_running_gguf
+        window.close()
+        assert not shutdown
+        assert service.is_running_gguf
+        workers.pop().run()
+        app.processEvents()
+        assert shutdown == [True]
+        assert "no publicar" not in view._history.toPlainText()
+    finally:
+        controller.shutdown_complete = True
+        window.close()
+
+
+def test_window_drains_observed_session_before_shutting_down_core(app, tmp_path, monkeypatch):
+    from castlearq_desktop.core.chat_client import CoreChatClient
+    from castlearq_desktop.core.download_service import LocalArtifact, StoreState
+
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    window = _window(app)
+    service = window._chat_service
+    workers = []
+    methods = []
+
+    def transport(method, path, body, timeout):
+        methods.append((method, path))
+        return {
+            1: (201, b'{"model_id":"demo","session_id":"id","mode":"observed_gguf"}'),
+            2: (200, b'{"response":"hola","turn_count":1}'),
+            3: (204, None),
+        }[len(methods)]
+
+    service._thread_pool_factory = lambda: SimpleNamespace(start=workers.append)
+    service._client = CoreChatClient(transport=transport)
+    shutdown = []
+    controller = SimpleNamespace(shutdown_complete=False, request_shutdown=lambda: shutdown.append(True))
+    window._controller = controller
+    window._on_external_core_admitted("0.6.2")
+    view = window._chat_view
+    view.set_artifact(LocalArtifact("demo", "demo.gguf", content_id="a"*64, backend="gguf",
+                                    format="GGUF", state=StoreState.VERIFIED))
+    try:
+        view._persistent_gguf_button.click()
+        workers.pop(0).run()
+        view._prompt.setPlainText("mensaje")
+        view._send_button.click()
+        window.close()
+        assert not shutdown
+        workers.pop(0).run()
+        app.processEvents()
+        assert not shutdown
+        workers.pop(0).run()
+        app.processEvents()
+        assert methods == [
+            ("POST", "/v1/chat/sessions"),
+            ("POST", "/v1/chat/sessions/id/turns"),
+            ("DELETE", "/v1/chat/sessions/id"),
+        ]
+        for _ in range(250):
+            if shutdown:
+                break
+            QTest.qWait(10)
+        assert shutdown == [True]
+        assert len(view.history_panel._store.list_conversations()) == 1
+    finally:
+        controller.shutdown_complete = True
+        window.close()
+
+
+def test_window_close_cancels_then_waits_for_turn_and_delete(app):
+    import json
+
+    from castlearq_desktop.core.chat_client import CoreChatClient
+    from castlearq_desktop.core.download_service import LocalArtifact, StoreState
+
+    window = _window(app)
+    service = window._chat_service
+    workers, requests, shutdown = [], [], []
+    operation_id = None
+
+    def transport(method, path, body, timeout):
+        requests.append((method, path))
+        if path.endswith("/sessions"):
+            return 201, b'{"model_id":"demo","session_id":"sid","mode":"observed_gguf","cancel_supported":true}'
+        if path.endswith("/turns"):
+            return 409, b'{"error_code":"CHAT_TURN_INTERRUPTED"}'
+        if path.endswith("/cancel"):
+            return 200, json.dumps({
+                "status": "cancelled", "session_status": "closed", "operation_id": operation_id,
+            }).encode()
+        assert method == "DELETE"
+        return 204, None
+
+    service._client = CoreChatClient(transport=transport)
+    service._thread_pool_factory = lambda: SimpleNamespace(start=workers.append)
+    controller = SimpleNamespace(shutdown_complete=False, request_shutdown=lambda: shutdown.append(True))
+    window._controller = controller
+    window._on_external_core_admitted("0.6.2")
+    view = window._chat_view
+    view.set_artifact(LocalArtifact("demo", "demo.gguf", content_id="a"*64, backend="gguf",
+                                    format="GGUF", state=StoreState.VERIFIED))
+    try:
+        view._persistent_gguf_button.click()
+        workers.pop(0).run()
+        view._prompt.setPlainText("mensaje")
+        view._send_button.click()
+        operation_id = service._turn_operation_id
+        window.close()
+        assert not shutdown and len(workers) == 2
+        workers.pop(1).run()
+        app.processEvents()
+        assert not shutdown and len(workers) == 1
+        workers.pop(0).run()
+        app.processEvents()
+        assert not shutdown and len(workers) == 1
+        workers.pop(0).run()
+        app.processEvents()
+        assert shutdown == [True]
+        assert requests == [
+            ("POST", "/v1/chat/sessions"),
+            ("POST", "/v1/chat/sessions/sid/cancel"),
+            ("POST", "/v1/chat/sessions/sid/turns"),
+            ("DELETE", "/v1/chat/sessions/sid"),
+        ]
+    finally:
+        controller.shutdown_complete = True
+        window.close()
+
+
+def test_http_inventory_refresh_reconciles_selected_artifact_offers(app):
+    from castlearq_desktop.core.artifacts_client import parse_artifacts_response
+
+    window = _window(app)
+    window._controller = SimpleNamespace(
+        installed_core_version="0.6.2", shutdown_complete=True
+    )
+    window._on_readiness_result(SimpleNamespace(ready=True, error_code=None))
+    view = window._chat_view
+    library = window._local_library
+    model = {
+        "model_id": "shared", "filename": "openvino_model.xml",
+        "format": "OpenVINO IR", "backend": "openvino", "state": "verified",
+        "artifact_id": "a" * 64, "content_id": "a" * 64,
+    }
+    sibling = {**model, "artifact_id": "b" * 64, "content_id": "b" * 64,
+               "openvino_chat_devices": ["GPU"]}
+
+    def deliver(*devices):
+        window._on_artifacts_finished(parse_artifacts_response({
+            "artifacts": [sibling, {**model, "openvino_chat_devices": list(devices)}],
+        }))
+
+    try:
+        deliver("CPU", "GPU")
+        library._list.setCurrentCell(1, 0)
+        assert view._artifact.content_id == model["content_id"]
+        assert library._open_chat_button.isEnabled()
+        assert view._start_button.isEnabled()
+        assert view._device_combo.itemData(1) == "GPU"
+        assert "experimental" in view._device_combo.itemText(1)
+        view._device_combo.setCurrentIndex(1)
+
+        deliver("CPU")
+        assert library.selected_artifact.content_id == model["content_id"]
+        assert view._device_combo.count() == 1
+        assert view._device_combo.currentData() is None
+        assert not view._start_button.isEnabled()
+        view._device_combo.setCurrentIndex(0)
+        assert view._start_button.isEnabled()
+
+        deliver()
+        assert not library._open_chat_button.isEnabled()
+        assert not view._start_button.isEnabled()
+        assert view._device_combo.isHidden()
+
+        deliver("CPU")
+        assert library._open_chat_button.isEnabled()
+        assert view._start_button.isEnabled()
+
+        # A restored conversation may use a different artifact of the same model.
+        restored = library.artifacts[0]
+        view.set_artifact(restored)
+        deliver("CPU", "GPU")
+        assert view._artifact == restored
+        assert library.selected_artifact.content_id == model["content_id"]
+
+        view.set_artifact(library.selected_artifact)
+        window._on_artifacts_finished(None, "Error HTTP al consultar artefactos (503)")
+        assert library.selected_artifact.content_id == model["content_id"]
+        assert not library._open_chat_button.isEnabled()
+        assert not view._start_button.isEnabled()
+
+        deliver("CPU")
+        assert view._start_button.isEnabled()
+        window._on_artifacts_finished(parse_artifacts_response({"artifacts": []}))
+        assert library.selected_artifact is None
+        assert not library._open_chat_button.isEnabled()
+        assert not view._start_button.isEnabled()
+    finally:
+        window.close()
+
+
+def test_http_gguf_artifact_state_and_format_gate_chat(app):
+    from castlearq_desktop.core.artifacts_client import parse_artifacts_response
+
+    window = _window(app)
+    window._controller = SimpleNamespace(
+        installed_core_version="0.6.2", shutdown_complete=True
+    )
+    window._on_readiness_result(SimpleNamespace(ready=True, error_code=None))
+    library = window._local_library
+    base = {"model_id": "legacy", "filename": "legacy.gguf", "backend": "gguf",
+            "artifact_id": "a" * 64, "content_id": "a" * 64}
+    try:
+        for fields, available in (
+            ({"format": "gguf", "state": "downloaded"}, True),
+            ({"format": "GGUF", "state": "downloaded", "message": "invalid GGUF header"}, False),
+            ({"format": "GGUF", "state": "failed"}, False),
+            ({"format": "ONNX", "state": "downloaded"}, False),
+            ({"format": "GGUF", "state": None}, False),
+            ({"format": "GGUF", "state": "verified"}, True),
+        ):
+            window._on_artifacts_finished(parse_artifacts_response({
+                "artifacts": [{**base, **fields}],
+            }))
+            library._list.setCurrentCell(0, 0)
+            assert library.selected_artifact.content_id == base["content_id"]
+            assert library._open_chat_button.isEnabled() is available
+            assert window._chat_view._start_button.isEnabled() is available
     finally:
         window.close()

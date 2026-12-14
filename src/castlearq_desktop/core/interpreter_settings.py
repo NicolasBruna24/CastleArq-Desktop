@@ -148,7 +148,7 @@ class InterpreterSettingsStore:
         if not os.path.isfile(main_py):
             raise ValueError(
                 f"El directorio de trabajo de Core no contiene castlearq/main.py: {path}. "
-                "Por favor, selecciona la raíz del repositorio Core (por ejemplo, /home/brunapc/LocalAI Hub)."
+                "Por favor, selecciona la raíz del repositorio Core."
             )
         self._settings.setValue(self.core_working_directory_key, path)  # type: ignore[attr-defined]
         self._settings.sync()  # type: ignore[attr-defined]

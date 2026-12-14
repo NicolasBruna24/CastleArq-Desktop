@@ -46,10 +46,14 @@ import os
 import subprocess
 from dataclasses import dataclass, field
 from enum import Enum
+from threading import Event
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QObject, QRunnable, Signal, QThreadPool
 
+from castlearq_desktop.core.artifacts_client import (
+    ArtifactSplit, ChatContextProfiles, GGUFChatOffer, VulkanChatDevice, artifact_execution, artifact_split,
+)
 from castlearq_desktop.core.interpreter_settings import InterpreterSettingsStore
 
 __all__ = [
@@ -58,6 +62,8 @@ __all__ = [
     "Request",
     "StoreState",
     "LocalArtifact",
+    "BackendDeclaration",
+    "is_chat_compatible_artifact",
     "is_chat_compatible_backend",
     "StoreInfo",
     "ModelAcquisitionService",
@@ -99,6 +105,15 @@ class StoreState(str, Enum):
     DOWNLOADED = "downloaded"
     VERIFIED = "verified"
     FAILED = "failed"
+
+
+class BackendDeclaration(str, Enum):
+    """How Core represented an artifact's optional backend field."""
+
+    MISSING = "missing"
+    EXPLICIT_NULL = "explicit_null"
+    VALID = "valid"
+    INVALID = "invalid"
 
 
 @dataclass(frozen=True)
@@ -384,12 +399,30 @@ class LocalArtifact:
 
     model_id: str
     filename: str
+    artifact_id: Optional[str] = None
+    content_id: Optional[str] = None
     backend: Optional[str] = None
     format: Optional[str] = None
     quantization: Optional[str] = None
     size_bytes: Optional[int] = None
     state: Optional[StoreState] = None
     problem: Optional[str] = None
+    backend_declaration: BackendDeclaration = BackendDeclaration.MISSING
+    format_declared_exact: bool = False
+    chat_vulkan: VulkanChatDevice | None = None
+    chat_restore_supported: bool = False
+    chat_context: ChatContextProfiles | None = None
+    openvino_chat_devices: tuple[str, ...] = ()
+    split: ArtifactSplit | None = None
+    execution_available: bool | None = None
+    repository: str | None = None
+    revision: str | None = None
+    source_checksum: str | None = None
+    gguf_chat: GGUFChatOffer | None = None
+
+    @property
+    def observed_vulkan_device(self) -> VulkanChatDevice | None:
+        return self.gguf_chat.device if self.gguf_chat is not None else self.chat_vulkan
 
     @property
     def is_verified(self) -> bool:
@@ -405,6 +438,42 @@ class LocalArtifact:
 def is_chat_compatible_backend(backend: Optional[str]) -> bool:
     """Whether Desktop's chat supports an artifact reported by Core."""
     return backend in ("gguf", "openvino")
+
+
+def is_chat_compatible_artifact(artifact: object) -> bool:
+    """Whether an observed local artifact may be opened in Desktop Chat.
+
+    An explicit GGUF backend needs a present artifact with no reported problem.
+    A null backend is eligible only for an exact, present GGUF artifact; the
+    format authorizes the GGUF chat route but never populates ``backend`` or
+    claims a device.
+    """
+    if getattr(artifact, "execution_available", None) is False:
+        return False
+    backend = getattr(artifact, "backend", None)
+    if backend == "openvino":
+        return (
+            getattr(artifact, "format", None) == "OpenVINO IR"
+            and bool(getattr(artifact, "artifact_id", None))
+            and bool(getattr(artifact, "content_id", None))
+            and bool(getattr(artifact, "openvino_chat_devices", ()))
+            and getattr(artifact, "is_verified", False)
+        )
+    if backend == "gguf":
+        return (
+            getattr(artifact, "is_present", False)
+            and getattr(artifact, "problem", None) is None
+            and getattr(artifact, "format", None) in (None, "GGUF")
+        )
+    return (
+        backend is None
+        and getattr(artifact, "backend_declaration", None)
+        is BackendDeclaration.EXPLICIT_NULL
+        and getattr(artifact, "format", None) == "GGUF"
+        and getattr(artifact, "format_declared_exact", False) is True
+        and getattr(artifact, "is_present", False) is True
+        and getattr(artifact, "problem", None) is None
+    )
 
 
 def _normalize_artifact_format(value: Any) -> Optional[str]:
@@ -427,6 +496,20 @@ def _reported_artifact_backend(backend: Any, artifact_format: Optional[str]) -> 
     if format_backend is not None and format_backend != backend:
         return None
     return backend
+
+
+def _backend_declaration(
+    entry: dict[str, Any], artifact_format: Optional[str]
+) -> BackendDeclaration:
+    """Preserve null, missing, valid and malformed backend declarations."""
+    if "backend" not in entry:
+        return BackendDeclaration.MISSING
+    raw_backend = entry["backend"]
+    if raw_backend is None:
+        return BackendDeclaration.EXPLICIT_NULL
+    if _reported_artifact_backend(raw_backend, artifact_format) is None:
+        return BackendDeclaration.INVALID
+    return BackendDeclaration.VALID
 
 
 def parse_artifacts(text: str) -> tuple[list[LocalArtifact], Optional[str]]:
@@ -463,17 +546,30 @@ def parse_artifacts(text: str) -> tuple[list[LocalArtifact], Optional[str]]:
             if not isinstance(problem, str) or not problem:
                 problem = None
             fmt = _normalize_artifact_format(entry.get("format"))
+            declaration = _backend_declaration(entry, fmt)
             backend = _reported_artifact_backend(entry.get("backend"), fmt)
+            artifact_id = entry.get("artifact_id")
+            if not isinstance(artifact_id, str) or not artifact_id:
+                artifact_id = None
+            content_id = entry.get("content_id")
+            if not isinstance(content_id, str) or not content_id:
+                content_id = None
             artifacts.append(
                 LocalArtifact(
                     model_id=model_id,
                     filename=filename,
+                    artifact_id=artifact_id,
+                    content_id=content_id,
                     backend=backend,
+                    backend_declaration=declaration,
                     format=fmt,
+                    format_declared_exact=entry.get("format") == "GGUF",
                     quantization=read_quantization(entry),
                     size_bytes=size_bytes,
                     state=read_store_state(entry),
                     problem=problem,
+                    split=artifact_split(entry),
+                    execution_available=artifact_execution(entry),
                 )
             )
     artifacts.sort(key=lambda a: (a.model_id, a.filename))
@@ -961,15 +1057,9 @@ class LocalLibraryService(QObject):
 
         self._generation += 1
         self._active_generation = self._generation
-        previous = self._bridge
-        if previous is not None:
-            # A superseded bridge must not survive: it is a QObject and
-            # deleting it releases the pending worker's delivery target.
-            previous.deleteLater()
+        # The worker owns a strong reference to the parentless bridge.
+        # A late delivery must never call a child destroyed with the service.
         bridge = _LibraryBridge()
-        # The bridge is owned by this service so that a late worker delivery
-        # never hits a destroyed signal source.
-        bridge.setParent(self)
         runnable = _LibraryRunnable(
             bridge,
             self._generation,
@@ -987,7 +1077,9 @@ class LocalLibraryService(QObject):
     def invalidate(self) -> None:
         """Drop an in-flight result (view closed / request superseded)."""
         self._active_generation = 0
-        self._bridge = None
+        if self._bridge is not None:
+            self._bridge.discarded.set()
+            self._bridge = None
 
     def close(self) -> None:
         """Stop accepting queries and release the active one."""
@@ -1034,17 +1126,24 @@ class _LibraryBridge(QObject):
     started = Signal()
     failed = Signal(str)
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.discarded = Event()
+
     def deliver(self, payload: Any) -> None:
         """Hand a finished result back to the service's thread."""
         _logger.debug("_LibraryBridge.deliver: emitting resolved")
-        self.resolved.emit(payload)
+        if not self.discarded.is_set():
+            self.resolved.emit(payload)
 
     def announce_started(self) -> None:
-        self.started.emit()
+        if not self.discarded.is_set():
+            self.started.emit()
 
     def report_failure(self, message: str) -> None:
         _logger.debug("_LibraryBridge.report_failure: %s", message)
-        self.failed.emit(message)
+        if not self.discarded.is_set():
+            self.failed.emit(message)
 
 
 class _LibraryRunnable(QRunnable):
@@ -1068,6 +1167,8 @@ class _LibraryRunnable(QRunnable):
 
     def run(self) -> None:
         _logger.debug("_LibraryRunnable.run: started")
+        if self._bridge.discarded.is_set():
+            return
         self._bridge.announce_started()
         try:
             artifacts, store, error = self._execute()
@@ -1089,6 +1190,8 @@ class _LibraryRunnable(QRunnable):
         if error is not None:
             _logger.debug("_LibraryRunnable._execute: query error=%s", error)
             return [], None, error
+        if self._bridge.discarded.is_set():
+            return [], None, None
         store, store_error = self._query_store()
         if store_error is not None:
             store = None

@@ -6,67 +6,31 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+from castlearq_desktop.ui.styles import action_button, text_label
 
 from castlearq_desktop.core.update_discovery import (
     CoreUpdateDiscoveryState as S,
 )
 
-_CHECKING_TEXT = "Checking for published versions…"
-_IDLE_TEXT = "No check performed yet."
-_ALREADY_TEXT = "A check is already in progress."
-_UNKNOWN = "unknown"
-
-
-def _fmt(version):
-    return version if version else _UNKNOWN
+_CHECKING_TEXT = "Consultando versiones públicas de Core…"
+_IDLE_TEXT = "Última versión pública de Core sin consultar."
+_ALREADY_TEXT = "Ya hay una consulta en curso."
 
 
 def describe_result(result):
-    """Build (status, detail) user-visible texts; never claims installability."""
-    state = result.state
-    installed = _fmt(result.installed_version)
-    latest = _fmt(result.latest_stable)
-    admitted = ", ".join(sorted(result.admitted_versions)) or _UNKNOWN
-    head = (f"Installed version: {installed}\n"
-            f"Latest stable published version: {latest}\n"
-            f"Admitted version(s): {admitted}")
-    if state is S.LATEST_INSTALLED:
-        return ("The installed version is the latest published stable version.",
-                head)
-    if state is S.NEWER_STABLE_ADMITTED:
-        return ("A newer stable version is published and it is admitted "
-                "by this Desktop release. Desktop does not install or "
-                "download anything; provisioning remains manual.", head)
-    if state is S.NEWER_STABLE_NOT_ADMITTED:
-        return ("A newer stable version is published, but it is NOT admitted "
-                "by this Desktop release. Desktop keeps its current "
-                "fail-closed behavior.", head)
-    if state is S.INSTALLED_AHEAD:
-        return ("The installed version is newer than the latest published "
-                "stable version.", head)
-    if state is S.INSTALLED_UNKNOWN:
-        if result.latest_stable:
-            return ("The installed version is unknown (no interpreter "
-                    "configured or it could not be determined). "
-                    "The published version is shown when available.", head)
-        return ("The installed version is unknown and no eligible stable "
-                "published version was found.", head)
-    if state is S.SEARCH_FAILED:
-        reason = ""
-        if result.search_failure is not None:
-            try:
-                reason = str(result.search_failure.user_message)
-            except Exception:  # noqa: BLE001 - degrade gracefully
-                reason = ""
-        detail = head + ("\n" + reason if reason else "")
-        if result.latest_stable is None:
-            return ("The published-version search failed. No eligible "
-                    "stable published version was found.", detail)
-        return ("The published-version search failed.", detail)
-    return ("No check performed yet.", head)
+    """Report published metadata and the public compatibility policy."""
+    latest = result.latest_stable or "Sin verificar"
+    statuses = {
+        S.LATEST_INSTALLED: "La versión instalada coincide con la última versión pública estable.",
+        S.NEWER_STABLE_ADMITTED: "Hay una versión pública estable más reciente admitida por la política pública.",
+        S.NEWER_STABLE_NOT_ADMITTED: "La versión pública estable más reciente está fuera de la política pública de compatibilidad.",
+        S.INSTALLED_AHEAD: "La versión declarada en la instalación es posterior a la última versión pública estable.",
+        S.INSTALLED_UNKNOWN: "No se pudo confirmar la versión declarada de Core en el intérprete seleccionado.",
+        S.SEARCH_FAILED: "No se pudo completar la consulta de versiones públicas.",
+    }
+    return statuses.get(result.state, _IDLE_TEXT), f"Última versión pública estable de Core · {latest}"
 
 
 class UpdatesSection(QWidget):
@@ -75,23 +39,18 @@ class UpdatesSection(QWidget):
     def __init__(self, controller=None, parent=None):
         super().__init__(parent)
         self._controller = controller
-        box = QGroupBox("Updates", self)
-        layout = QVBoxLayout(box)
-        self._status = QLabel(_IDLE_TEXT, box)
-        self._status.setWordWrap(True)
-        self._status.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._detail = QLabel("", box)
-        self._detail.setWordWrap(True)
-        self._detail.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._button = QPushButton("Check for updates", box)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._status = text_label(_IDLE_TEXT, "muted", wrap=True)
+        self._detail = text_label(role="caption", wrap=True)
+        self._detail.hide()
+        self._detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._button = action_button("Consultar versiones públicas")
+        self._button.setEnabled(controller is not None)
         self._button.clicked.connect(self._on_check)
         layout.addWidget(self._status)
         layout.addWidget(self._detail)
-        layout.addWidget(self._button)
-        outer = QVBoxLayout(self)
-        outer.addWidget(box)
+        layout.addWidget(self._button, 0, Qt.AlignmentFlag.AlignLeft)
         self._checking = False
         if self._controller is not None:
             self._controller.check_started.connect(self._on_started)
@@ -107,6 +66,7 @@ class UpdatesSection(QWidget):
     def _on_started(self):
         self._checking = True
         self._button.setEnabled(False)
+        self._detail.hide()
         self._status.setText(_CHECKING_TEXT)
 
     def _on_already(self):
@@ -119,11 +79,12 @@ class UpdatesSection(QWidget):
         status, detail = describe_result(result)
         self._status.setText(status)
         self._detail.setText(detail)
+        self._detail.show()
 
     def _on_failed(self, message):
         self._checking = False
         self._button.setEnabled(True)
-        self._status.setText(message or "The update check failed.")
+        self._status.setText("No se pudo consultar la última versión pública de Core.")
 
     def close_section(self):
         if self._controller is not None:

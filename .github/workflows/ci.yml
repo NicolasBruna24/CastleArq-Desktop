@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14.8"
+
+jobs:
+  estructura:
+    name: Validar estructura del repositorio
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Comprobar estructura esperada
+        run: |
+          set -euo pipefail
+          for ruta in README.md CHANGELOG.md LICENSE pyproject.toml install.sh \
+                      src tests packaging licencias paquete construction docs \
+                      validation .gitignore; do
+            test -e "$ruta" || { echo "Falta: $ruta"; exit 1; }
+          done
+          for guion in install.sh packaging/rebuild-audited.sh validation/reempacar.sh \
+                       construction/*.sh; do
+            bash -n "$guion"
+          done
+          python -m compileall -q src tests packaging validation
+          python - <<'PY'
+          import tomllib
+          with open("pyproject.toml", "rb") as fh:
+              datos = tomllib.load(fh)
+          assert datos["project"]["version"] == "0.2.0", datos["project"]["version"]
+          PY
+      - name: Auditar ausencia de binarios grandes versionados
+        run: |
+          set -euo pipefail
+          grandes=$(find . -path ./.git -prune -o -type f -size +20M -print)
+          if [ -n "$grandes" ]; then echo "Archivos >20 MB versionados:"; echo "$grandes"; exit 1; fi
+
+  pruebas:
+    name: Pruebas de Desktop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Instalar dependencias verificadas
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/desktop-tests"
+          test_python="$RUNNER_TEMP/desktop-tests/bin/python"
+          "$test_python" -m pip --isolated install --index-url https://pypi.org/simple \
+            --require-hashes --only-binary=:all: --no-deps \
+            -r construction/requirements-insumos.txt -r construction/requirements-qt.txt
+          "$test_python" -m pip --isolated install --no-index --no-deps --no-build-isolation -e .
+          "$test_python" -m pip check
+      - name: Ejecutar suite ordinaria (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: '"$RUNNER_TEMP/desktop-tests/bin/python" -m pytest'
+
+  paquete:
+    name: Construir paquete Linux x86_64
+    runs-on: ubuntu-24.04
+    needs: [estructura, pruebas]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Descargar insumos con SHA-256 fijados
+        run: |
+          set -euo pipefail
+          mkdir -p insumos wheels-deps wheels-openvino
+          pip_download() {
+            python -m pip --isolated download --index-url https://pypi.org/simple \
+              --require-hashes --only-binary=:all: --no-deps "$@"
+          }
+          pip_download -d insumos -r construction/requirements-core.txt
+          pip_download -d wheels-deps -r construction/requirements-insumos.txt
+          pip_download -d wheels-openvino -r construction/requirements-openvino.txt
+      - name: Construir bundles deterministas
+        run: |
+          set -euo pipefail
+          bash construction/construir-fuentes.sh insumos/desktop-source.tar.gz
+          bash construction/construir-dependencias.sh insumos/desktop-dependencies.tar.gz --from-wheels wheels-deps
+          bash construction/construir-openvino.sh insumos/openvino-python.tar.gz --from-wheels wheels-openvino
+      - name: Ensamblar y empaquetar
+        run: |
+          set -euo pipefail
+          bash construction/construir-paquete.sh dist --insumos insumos --insumos-reconstruidos
+          python validation/auditar_ausencia_qt.py \
+            dist/castlearq-desktop-0.2.0-linux-x86_64.tar.gz
+          (cd dist && sha256sum castlearq-desktop-0.2.0-linux-x86_64.tar.gz \
+            > castlearq-desktop-0.2.0-linux-x86_64.tar.gz.sha256)
+      - name: Conservar artefactos de construcción
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: castlearq-desktop-0.2.0-linux-x86_64
+          path: |
+            dist/castlearq-desktop-0.2.0-linux-x86_64.tar.gz
+            dist/castlearq-desktop-0.2.0-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  instalador:
+    name: Pruebas del instalador
+    runs-on: ubuntu-24.04
+    needs: paquete
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: castlearq-desktop-0.2.0-linux-x86_64
+          path: dist
+      - name: Extraer paquete y verificar manifiesto
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check --strict castlearq-desktop-0.2.0-linux-x86_64.tar.gz.sha256)
+          tar -xzf dist/castlearq-desktop-0.2.0-linux-x86_64.tar.gz -C dist
+          (cd dist/castlearq-desktop-0.2.0-linux-x86_64 \
+            && sha256sum --check --strict SHA256SUMS)
+      - name: Preparar bibliotecas xcb y aislamiento en el runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap apparmor desktop-file-utils \
+            libegl1 libgl1 libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-util1 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-shape0 libxcb-xkb1 libgomp1
+          bwrap --ro-bind / / --dev /dev --unshare-net -- /bin/true
+      - name: Obtener wheels Qt oficiales verificados
+        run: |
+          set -euo pipefail
+          mkdir -p wheels-qt
+          python -m pip --isolated download --index-url https://pypi.org/simple \
+            --require-hashes --only-binary=:all: --no-deps \
+            -d wheels-qt -r construction/requirements-qt.txt
+      - name: Ejecutar pruebas del instalador
+        run: |
+          set -euo pipefail
+          python validation/probar_instalador.py \
+            dist/castlearq-desktop-0.2.0-linux-x86_64 wheels-qt /tmp/instalador.json
+          cat /tmp/instalador.json
+      - name: Conservar resultados
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resultados-instalador
+          path: /tmp/instalador.json
+          if-no-files-found: error

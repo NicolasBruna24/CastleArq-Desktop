@@ -552,6 +552,7 @@ def test_parse_artifacts_backend_null():
     arts, err = parse_artifacts(_doc_with_backend(None))
     assert err is None
     assert arts[0].backend is None
+    assert arts[0].backend_declaration.value == "explicit_null"
 
 
 def test_parse_artifacts_backend_unexpected():
@@ -622,6 +623,38 @@ def test_parse_artifacts_uses_conservative_backend_resolution(entry, expected_ba
 
     assert error is None
     assert artifacts[0].backend == expected_backend
+
+
+@pytest.mark.parametrize(
+    ("entry", "eligible"),
+    [
+        ({"backend": None, "format": "GGUF", "status": "downloaded"}, True),
+        ({"format": "GGUF", "status": "downloaded"}, False),
+        ({"backend": "unknown", "format": "GGUF", "status": "downloaded"}, False),
+        ({"backend": "openvino", "format": "GGUF", "status": "downloaded"}, False),
+        ({"backend": None, "format": "GGUF-like", "status": "downloaded"}, False),
+        ({"backend": None, "format": "OpenVINO IR", "status": "downloaded"}, False),
+        ({"backend": None, "format": "GGUF", "status": "failed"}, False),
+    ],
+)
+def test_chat_eligibility_preserves_backend_declaration(entry, eligible):
+    from castlearq_desktop.core.download_service import (
+        BackendDeclaration,
+        is_chat_compatible_artifact,
+        parse_artifacts,
+    )
+
+    artifact_entry = {"model_id": "m", "filename": "m.gguf", **entry}
+    artifacts, error = parse_artifacts(_list_document([artifact_entry]))
+
+    assert error is None
+    artifact = artifacts[0]
+    assert is_chat_compatible_artifact(artifact) is eligible
+    if entry.get("backend", object()) is None and "backend" in entry:
+        assert artifact.backend is None
+        assert artifact.backend_declaration is BackendDeclaration.EXPLICIT_NULL
+    if "backend" not in entry:
+        assert artifact.backend_declaration is BackendDeclaration.MISSING
 
 
 def test_parse_artifacts_classifies_the_ten_artifact_core_inventory():

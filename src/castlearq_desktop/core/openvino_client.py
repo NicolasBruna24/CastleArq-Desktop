@@ -9,6 +9,7 @@ from urllib.error import URLError as _UrllibURLError
 
 from castlearq_desktop.core.contracts.port_conflict import CORE_HOST
 from castlearq_desktop.core.contracts.port_conflict import CORE_PORT
+from castlearq_desktop.core.execution_info import GenerationMetrics
 
 __all__ = [
     "OPENVINO_INFER_PATH", "OpenVINOClientError", "OpenVINOInferResult",
@@ -37,6 +38,7 @@ class OpenVINOInferResult:
     model_id: str
     effective_device: str
     finish_reason: Optional[str] = None
+    metrics: GenerationMetrics | None = None
 
 
 def _extract_detail(body):
@@ -55,6 +57,17 @@ def _extract_detail(body):
 
 def translate_error(status, body=None):
     detail = _extract_detail(body)
+    if status in (403, 503) and body:
+        try:
+            payload = json.loads(body)
+        except (ValueError, UnicodeError, TypeError, RecursionError):
+            payload = {}
+        if isinstance(payload, dict) and payload.get("error_code") == "ADMISSION_INSUFFICIENT_EVIDENCE":
+            decision = {"deny": "denegada", "escalate": "requiere evidencia adicional"}.get(
+                str(payload.get("admission")), "sin autorización"
+            )
+            return OpenVINOClientError(f"Admisión OpenVINO {decision} por Core [ADMISSION_INSUFFICIENT_EVIDENCE].",
+                                       status=status, reason="admission")
     if status is None:
         return OpenVINOClientError("No se puede conectar con CastleArq Core.", status=None, reason="unreachable")
     if status == 400:
@@ -88,7 +101,16 @@ class CoreOpenVINOClient:
         self._base_url = base_url.rstrip("/")
         self._transport = transport or urllib_openvino_transport(self._base_url)
 
-    def infer(self, model_id, prompt, device="CPU", max_tokens=512, timeout=INFERENCE_TIMEOUT_SECONDS):
+    def infer(
+        self,
+        model_id,
+        prompt,
+        device="CPU",
+        max_tokens=512,
+        timeout=INFERENCE_TIMEOUT_SECONDS,
+        artifact_id=None,
+        content_id=None,
+    ):
         if not isinstance(model_id, str) or not model_id.strip():
             raise OpenVINOClientError("model_id es obligatorio.", reason="validation")
         if not isinstance(prompt, str) or not prompt.strip():
@@ -97,7 +119,15 @@ class CoreOpenVINOClient:
             raise OpenVINOClientError("device debe ser CPU o GPU.", reason="validation")
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0 or max_tokens > 2048:
             raise OpenVINOClientError("max_tokens debe ser un entero entre 1 y 2048.", reason="validation")
+        if artifact_id is not None and (not isinstance(artifact_id, str) or not artifact_id.strip()):
+            raise OpenVINOClientError("artifact_id debe ser un texto no vacío.", reason="validation")
+        if content_id is not None and (not isinstance(content_id, str) or not content_id.strip()):
+            raise OpenVINOClientError("content_id debe ser un texto no vacío.", reason="validation")
         body = {"model_id": model_id.strip(), "prompt": prompt, "device": device, "max_tokens": max_tokens}
+        if artifact_id:
+            body["artifact_id"] = artifact_id
+        if content_id:
+            body["content_id"] = content_id
         raw = json.dumps(body).encode("utf-8")
         try:
             status, resp = self._transport("POST", OPENVINO_INFER_PATH, raw, timeout)
@@ -119,7 +149,12 @@ class CoreOpenVINOClient:
         finish_reason = payload.get("finish_reason")
         if not isinstance(text, str) or not isinstance(mid, str):
             raise OpenVINOClientError("Respuesta inválida de Core.", status=status, reason="invalid_response")
-        return OpenVINOInferResult(text=text, model_id=mid, effective_device=str(dev), finish_reason=finish_reason if isinstance(finish_reason, (str, type(None))) else str(finish_reason))
+        return OpenVINOInferResult(
+            text=text, model_id=mid, effective_device=str(dev),
+            finish_reason=finish_reason if isinstance(finish_reason, (str, type(None))) else str(finish_reason),
+            metrics=GenerationMetrics.from_payload(payload.get("runtime_metrics"),
+                                                   openvino_device=device, openvino_scope="point_inference"),
+        )
 
 
 def urllib_openvino_transport(base_url):
