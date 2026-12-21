@@ -116,6 +116,8 @@ class GgufVulkanProfile:
             "server_executable", "server_sha256", "plugin_sha256",
             "device", "pci_bdf", "icd_path", "runtime_dir",
         )
+        if type(document.get("enabled", False)) is not bool:
+            raise GgufProfileStoreError("El estado de activación de Vulkan no es válido.")
         values = {}
         for key in required:
             value = document.get(key)

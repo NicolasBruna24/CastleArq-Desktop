@@ -198,7 +198,7 @@ def _configure_readiness_debug_logging() -> None:
             pass
 
 
-def _resolve_public_gguf_runtime(observed_runtime):
+def _resolve_public_gguf_runtime(observed_runtime, *, deb_pin=None):
     """Resolve the persisted public GGUF/Vulkan profile, when one exists.
 
 Composition helper used only when no private environment-driven observed
@@ -212,6 +212,7 @@ never consulted.
     """
     if observed_runtime is not None:
         return observed_runtime, None, []
+    from subprocess import TimeoutExpired
     from castlearq_desktop.core.gguf_profile import (
         GgufProfileStore,
         GgufProfileStoreError,
@@ -221,7 +222,12 @@ never consulted.
     store = GgufProfileStore.for_desktop()
     try:
         saved_profile = store.load()
-    except GgufProfileStoreError as error:
+        if deb_pin is not None:
+            from .core.deb_profile import migrate
+            saved_profile = migrate(store, saved_profile, deb_pin)
+    except (GgufProfileStoreError, OSError, ValueError, TimeoutExpired) as error:
+        if deb_pin is not None:
+            return None, store, [str(error) if isinstance(error, ValueError) else "No se pudo verificar o guardar el perfil de GPU."]
         print(error, file=sys.stderr)
         saved_profile = None
     runtime, issues = resolve_saved_profile(saved_profile)
@@ -249,14 +255,6 @@ def main(argv: Optional[List[str]] = None, *, deb=None) -> int:
         print(error, file=sys.stderr)
         return 2
 
-    # Public route for the general observed-Vulkan GGUF chat: when no private
-    # (environment-driven) observed runtime is configured, resolve the single
-    # persisted public profile. An invalid profile never activates: Core starts
-    # without it and every non-inference feature stays available.
-    observed_runtime, gguf_profile_store, gguf_profile_issues = (
-        _resolve_public_gguf_runtime(observed_runtime)
-    )
-
     app = create_application(argv)
 
     settings = create_interpreter_settings()
@@ -270,6 +268,7 @@ def main(argv: Optional[List[str]] = None, *, deb=None) -> int:
         print("El perfil privado requiere el intérprete y el manifiesto del Core autorizado.", file=sys.stderr)
         return 2
     if deb is not None:
+        app.setDesktopFileName("dev.nicobrunaf.CastleArq")
         private_identity, core_check = deb
         if not pin or private_identity["python"] != private_core_python:
             return 2
@@ -299,6 +298,23 @@ def main(argv: Optional[List[str]] = None, *, deb=None) -> int:
                   file=sys.stderr)
             return 2
         settings.save(private_core_python)
+    observed_runtime, gguf_profile_store, gguf_profile_issues = _resolve_public_gguf_runtime(
+        observed_runtime, deb_pin=private_identity if deb is not None else None,
+    )
+    if deb is not None and gguf_profile_issues:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
+        dialog = QMessageBox()
+        dialog.setWindowTitle("CastleArq Desktop")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText("Vulkan no se activó. Se conserva tu configuración.")
+        dialog.setInformativeText(gguf_profile_issues[0] + "\nAbre Hardware y runtimes para verificar la GPU.")
+        proceed = dialog.addButton("Abrir sin Vulkan", QMessageBox.ButtonRole.AcceptRole)
+        cancel = dialog.addButton("Salir", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() != proceed:
+            return 2
     clock = MonotonicClock()
     # DEC-A (conservative admission): the static input stays NOT_EVALUATED
     # (fail-closed); per-pass dynamics engage through the coordinator's
