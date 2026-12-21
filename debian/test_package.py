@@ -54,7 +54,7 @@ def main(deb):
         launch = runpy.run_path(str(script))
         pin = launch["verify"]()
         pkg = launch["ROOT"]
-        assert pin["version"]=="0.10.0+deb.1"
+        assert pin["version"]=="0.10.0+deb.2"
         # A changed OS package revision remains acceptable when the new binary
         # belongs to the trusted installation. A dpkg mismatch must be fatal.
         with patch.object(subprocess, "check_output", side_effect=["install ok installed",""]):

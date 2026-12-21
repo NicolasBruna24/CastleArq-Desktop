@@ -19,7 +19,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parent
 APP = "dev.nicobrunaf.CastleArq"
-CORE = "0.10.0+deb.1"
+CORE = "0.10.0+deb.2"
 GUI = "0.2.0+deb.1"
 EPOCH = "1797724800"
 LLAMA = "llama-b10666-bin-ubuntu-vulkan-x64.tar.gz"
@@ -105,7 +105,7 @@ def notices(inputs, doc, build):
     upstream = checked(inputs/"upstream.tar.gz", "e5e2c589d9de668303f63b8616fec2ad4b3880e2f02aa5e51c95bc6698a64d3e")
     with (doc/"copyright").open("wb") as f:
         f.write(b"CastleArq Desktop and Core, Copyright 2026 Nicolas Bruna. Apache-2.0.\n"
-                b"DEB-02 internal modifications: private transport, storage fixes and packaging.\n"
+                b"DEB-04 internal modifications: private transport, storage fixes, CPU validation and packaging.\n"
                 b"packaging 26.3: Apache-2.0 OR BSD-2-Clause, see desktop/packaging-26.3.dist-info/licenses.\n"
                 b"llama.cpp b10666: https://github.com/ggml-org/llama.cpp/releases/tag/b10666\n")
         f.write((DESKTOP/"LICENSE").read_bytes())
@@ -115,12 +115,12 @@ def notices(inputs, doc, build):
                     f.write(("\n\n"+item.name+"\n").encode())
                     f.write(tar.extractfile(item).read())
     shutil.copyfile(HERE/"b10666.tsv", doc/"b10666.tsv")
-    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * Internal DEB-02 candidate.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Sun, 20 Dec 2026 00:00:00 +0000\n")
+    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * DEB-04: force CPU execution and verify b10666 load reports.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Sun, 20 Dec 2026 00:00:00 +0000\n")
     subprocess.run(["gzip", "-n9", doc/"changelog.Debian"], check=True)
 
 
 def assemble(core, inputs, output, tmp, suite):
-    build = f"{GUI}-1~ubuntu{suite}.1"
+    build = f"{GUI}-2~ubuntu{suite}.1"
     tools = tmp/"tools"
     install_wheel(checked(inputs/"setuptools-84.2.1-py3-none-any.whl",
                           "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"), tools, tool=True)
@@ -134,7 +134,7 @@ def assemble(core, inputs, output, tmp, suite):
     shutil.copyfile(engine, wheel)
     env = root/"core-env"
     (env/"bin").mkdir(parents=True)
-    (env/"desktop-private").write_text("DEB-02\n")
+    (env/"desktop-private").write_text("DEB-04\n")
     (env/"bin/python").symlink_to("/usr/bin/python3.14")
     (env/"pyvenv.cfg").write_text("home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.14\n")
     install_wheel(engine, env/"lib/python3.14/site-packages")
@@ -152,7 +152,7 @@ def assemble(core, inputs, output, tmp, suite):
     subprocess.run(["desktop-file-validate", shortcut], check=True)
     launcher = HERE/"launcher.py"
     manifest = root/"core-pin.json"
-    data = dict(source="DEB-02", version=CORE, desktop=GUI, wheel_sha256=digest(wheel),
+    data = dict(source="DEB-04", version=CORE, desktop=GUI, wheel_sha256=digest(wheel),
                 core_base="24741f82ee724f0f0ba82187e9d968293caa5c67",
                 desktop_base="f1c60a11c2b9e48cdce109f7b4ae6b288e48118b",
                 files=runpy.run_path(str(launcher))["inventory"](root))
