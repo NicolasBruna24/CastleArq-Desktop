@@ -55,6 +55,20 @@ def main(deb):
         pin = launch["verify"]()
         pkg = launch["ROOT"]
         assert pin["version"]=="0.10.0+deb.3"
+        assert pin["desktop"] == "0.2.1.dev1" and pin["source"] == "DEB-06"
+        import xml.etree.ElementTree as ET
+        name = "dev.nicobrunaf.CastleArq"
+        xml = stage/f"usr/share/metainfo/{name}.metainfo.xml"
+        subprocess.run(["appstreamcli", "validate", "--no-net", xml],check=True)
+        metadata = ET.parse(xml).getroot()
+        assert metadata.findtext("metadata_license") == "CC0-1.0"
+        assert metadata.findtext("project_license") == "Apache-2.0"
+        assert metadata.findtext("developer/name") == "Nicolás Bruna"
+        assert metadata.findtext("icon") == metadata.findtext("id") == name
+        assert metadata.findtext("launchable") == name+".desktop"
+        shortcut = stage/f"usr/share/applications/{name}.desktop"
+        assert "Icon="+name in shortcut.read_text().splitlines()
+        assert (stage/f"usr/share/icons/hicolor/scalable/apps/{name}.svg").read_bytes() == (pkg/"desktop/castlearq_desktop/assets/castlearq-icon-dark.svg").read_bytes()
         # A changed OS package revision remains acceptable when the new binary
         # belongs to the trusted installation. A dpkg mismatch must be fatal.
         with patch.object(subprocess, "check_output", side_effect=["install ok installed",""]):

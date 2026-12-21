@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parent
 APP = "dev.nicobrunaf.CastleArq"
 CORE = "0.10.0+deb.3"
-GUI = "0.2.0+deb.1"
+GUI = "0.2.1.dev1"
 EPOCH = "1797724800"
 LLAMA = "llama-b10666-bin-ubuntu-vulkan-x64.tar.gz"
 
@@ -105,7 +105,7 @@ def notices(inputs, doc, build):
     upstream = checked(inputs/"upstream.tar.gz", "e5e2c589d9de668303f63b8616fec2ad4b3880e2f02aa5e51c95bc6698a64d3e")
     with (doc/"copyright").open("wb") as f:
         f.write(b"CastleArq Desktop and Core, Copyright 2026 Nicolas Bruna. Apache-2.0.\n"
-                b"DEB-04 internal modifications: private transport, storage fixes, CPU validation and packaging.\n"
+                b"AppStream XML only: CC0-1.0. https://creativecommons.org/publicdomain/zero/1.0/\n"
                 b"packaging 26.3: Apache-2.0 OR BSD-2-Clause, see desktop/packaging-26.3.dist-info/licenses.\n"
                 b"llama.cpp b10666: https://github.com/ggml-org/llama.cpp/releases/tag/b10666\n")
         f.write((DESKTOP/"LICENSE").read_bytes())
@@ -115,12 +115,12 @@ def notices(inputs, doc, build):
                     f.write(("\n\n"+item.name+"\n").encode())
                     f.write(tar.extractfile(item).read())
     shutil.copyfile(HERE/"b10666.tsv", doc/"b10666.tsv")
-    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * DEB-04: coordinate session shutdown and restore verified CPU conversations.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Sun, 20 Dec 2026 00:00:00 +0000\n")
+    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * DEB-06: revalidate Vulkan profiles, report Xe memory and add AppStream metadata.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Mon, 21 Dec 2026 00:00:00 +0000\n")
     subprocess.run(["gzip", "-n9", doc/"changelog.Debian"], check=True)
 
 
 def assemble(core, inputs, output, tmp, suite):
-    build = f"{GUI}-3~ubuntu{suite}.1"
+    build = f"0.2.1~exp1-1~ubuntu{suite}.1"
     tools = tmp/"tools"
     install_wheel(checked(inputs/"setuptools-84.2.1-py3-none-any.whl",
                           "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"), tools, tool=True)
@@ -134,7 +134,7 @@ def assemble(core, inputs, output, tmp, suite):
     shutil.copyfile(engine, wheel)
     env = root/"core-env"
     (env/"bin").mkdir(parents=True)
-    (env/"desktop-private").write_text("DEB-04\n")
+    (env/"desktop-private").write_text("DEB-06\n")
     (env/"bin/python").symlink_to("/usr/bin/python3.14")
     (env/"pyvenv.cfg").write_text("home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.14\n")
     install_wheel(engine, env/"lib/python3.14/site-packages")
@@ -150,11 +150,15 @@ def assemble(core, inputs, output, tmp, suite):
     shortcut.parent.mkdir(parents=True)
     shutil.copyfile(HERE/shortcut.name, shortcut)
     subprocess.run(["desktop-file-validate", shortcut], check=True)
+    metadata = usr/f"share/metainfo/{APP}.metainfo.xml"
+    metadata.parent.mkdir(parents=True)
+    shutil.copyfile(HERE/metadata.name, metadata)
+    subprocess.run(["appstreamcli", "validate", "--no-net", metadata], check=True)
     launcher = HERE/"launcher.py"
     manifest = root/"core-pin.json"
-    data = dict(source="DEB-04", version=CORE, desktop=GUI, wheel_sha256=digest(wheel),
-                core_base="24741f82ee724f0f0ba82187e9d968293caa5c67",
-                desktop_base="f1c60a11c2b9e48cdce109f7b4ae6b288e48118b",
+    data = dict(source="DEB-06", version=CORE, desktop=GUI, wheel_sha256=digest(wheel),
+                core_base="4550b84f56d927dc4fa5102dbc8950d5994ffd06",
+                desktop_base="e156cf18d2e8a40daf63c5932059019b504d765a",
                 files=runpy.run_path(str(launcher))["inventory"](root))
     data["tree"] = hashlib.sha256(json.dumps(data["files"], sort_keys=True).encode()).hexdigest()
     manifest.write_text(json.dumps(data, sort_keys=True, indent=2)+"\n")

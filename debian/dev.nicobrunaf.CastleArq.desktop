@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=CastleArq Desktop
-Comment=Local AI models and conversations
-Comment[es]=Modelos y conversaciones de IA locales
+Comment=Chat offline with local AI models on Linux
+Comment[es]=Conversa sin Internet con modelos de IA locales en Linux
 Exec=/usr/bin/castlearq-desktop
 Icon=dev.nicobrunaf.CastleArq
 Terminal=false

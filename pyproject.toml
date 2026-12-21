@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "castlearq-desktop"
-version = "0.2.0+deb.1"
-description = "Linux-first PySide6 desktop application for managing the CastleArq Core process lifecycle (experimental developer preview)."
+version = "0.2.1.dev1"
+description = "Open source local AI for Linux, with CPU and Intel Vulkan support."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

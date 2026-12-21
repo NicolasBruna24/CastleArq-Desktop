@@ -7,6 +7,8 @@ Maintainer: Nicolás Bruna <brunafuentealba@gmail.com>
 Homepage: https://www.nicobrunaf.dev/projects/castlearq
 Depends: python3.14, python3-cryptography, python3-pyside6.qtcore (>= 6.5), python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtnetwork, python3-pyside6.qtsvg, qt6-qpa-plugins, libxcb-cursor0, libxkbcommon-x11-0, ca-certificates, pciutils, libc6 (>= 2.34), libstdc++6 (>= 12), libgcc-s1, libgomp1, libssl3t64, libvulkan1
 Recommends: mesa-vulkan-drivers
-Description: Local AI desktop for Linux with a private CastleArq Core
- Internal preview for amd64. Includes llama.cpp b10666, CPU and Vulkan
- backends. Models are acquired separately at the user's request.
+Description: CastleArq Desktop - local AI for Linux
+ Open source desktop application for local AI, built first for Linux and
+ Intel hardware. Download and verify compatible GGUF models, then chat
+ offline using the CPU or a supported Intel GPU with Vulkan.
+ Models are acquired separately and have their own license terms.

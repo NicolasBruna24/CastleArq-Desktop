@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.nicobrunaf.CastleArq</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>CastleArq Desktop</name>
+  <name xml:lang="es">CastleArq Desktop</name>
+  <summary>Download and chat with AI models on your Linux computer</summary>
+  <summary xml:lang="es">Descarga modelos de IA y conversa con ellos en tu equipo Linux</summary>
+  <developer id="dev.nicobrunaf">
+    <name>Nicolás Bruna</name>
+  </developer>
+  <description>
+    <p>CastleArq Desktop is an open source platform for local AI, built first for Linux and Intel hardware. Choose a compatible GGUF model, download it and verify its integrity before chatting.</p>
+    <p xml:lang="es">CastleArq Desktop es una plataforma de código abierto para IA local que prioriza Linux y los equipos Intel. Elige un modelo GGUF compatible, descárgalo y verifica su integridad antes de conversar.</p>
+    <p>Run models on the CPU or a compatible Intel GPU with Vulkan. After downloading a model, you can chat offline and return to saved conversations. Models are distributed separately under their own terms.</p>
+    <p xml:lang="es">Ejecuta modelos en la CPU o en una GPU Intel compatible con Vulkan. Después de descargar el modelo puedes conversar sin Internet y retomar conversaciones guardadas. Los modelos se distribuyen por separado con sus propias condiciones.</p>
+  </description>
+  <launchable type="desktop-id">dev.nicobrunaf.CastleArq.desktop</launchable>
+  <icon type="stock">dev.nicobrunaf.CastleArq</icon>
+  <url type="homepage">https://www.nicobrunaf.dev/projects/castlearq</url>
+  <categories><category>Utility</category></categories>
+  <releases><release version="0.2.1~exp1" date="2026-12-21" type="development"/></releases>
+</component>
