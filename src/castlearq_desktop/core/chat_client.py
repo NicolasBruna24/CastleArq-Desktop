@@ -38,6 +38,9 @@ observed status and a short reason, never with an invented code.
 
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 import json
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
@@ -422,7 +425,7 @@ class CoreChatClient:
         deadline = time.monotonic() + 250.0
         request = json.dumps({"prompt": prompt, "max_tokens": max_tokens, "operation_id": operation_id}).encode("utf-8")
         try:
-            with closing(HTTPConnection(url.hostname, url.port or 80, timeout=250.0)) as connection:
+            with closing(deb_transport.stream_connection(HTTPConnection, url.hostname, url.port or 80, timeout=250.0)) as connection:
                 connection.connect()
                 socket = connection.sock
 
@@ -672,7 +675,7 @@ def urllib_chat_transport(
             request.add_header("Content-Type", "application/json")
         request.add_header("Accept", "application/json")
         try:
-            with _urllib_request.urlopen(
+            with deb_transport.urlopen(
                 request, timeout=max(0.0, float(timeout))
             ) as response:
                 raw = response.read(MAX_BODY_BYTES + 1)

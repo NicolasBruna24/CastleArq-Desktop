@@ -48,6 +48,9 @@ No threads/executors are introduced to work around this.
 
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional
 from urllib import request as _urllib_request
@@ -145,7 +148,7 @@ def urllib_transport(base_url: str) -> Callable[..., HttpProbeResponse]:
     def _get(path: str, *, timeout: float) -> HttpProbeResponse:
         url = base_url.rstrip("/") + path
         try:
-            with _urllib_request.urlopen(url, timeout=max(0.0, float(timeout))) as resp:
+            with deb_transport.urlopen(url, timeout=max(0.0, float(timeout))) as resp:
                 try:
                     raw = resp.read(MAX_HEALTH_BODY_BYTES + 1)
                 except Exception:

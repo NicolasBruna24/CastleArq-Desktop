@@ -230,7 +230,7 @@ never consulted.
     return runtime, store, list(issues)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[List[str]] = None, *, deb=None) -> int:
     """Run the application shell and return a process exit code.
 
     Acts as the composition root: builds the production dependencies and the
@@ -269,7 +269,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if (private_core_python is None) != (pin is None):
         print("El perfil privado requiere el intérprete y el manifiesto del Core autorizado.", file=sys.stderr)
         return 2
-    if pin is not None:
+    if deb is not None:
+        private_identity, core_check = deb
+        if not pin or private_identity["python"] != private_core_python:
+            return 2
+        private_core_version = private_identity["version"]
+    elif pin is not None:
         from functools import partial
         from castlearq_desktop.core.private_core import CANDIDATE_SEAL, verify_candidate
 
@@ -285,7 +290,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         # Hold the verified candidate's lock across admission, launch and close.
         # Two Desktop processes must not both see an unoccupied port and race to launch.
-        lock_path = os.path.join(os.path.dirname(pin), ".private-desktop.lock")
+        lock_dir = os.environ["XDG_STATE_HOME"] if deb is not None else os.path.dirname(pin)
+        lock_path = os.path.join(lock_dir, ".private-desktop.lock")
         private_lock = QLockFile(lock_path)
         private_lock.setStaleLockTime(0)
         if not private_lock.tryLock(0):

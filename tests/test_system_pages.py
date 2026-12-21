@@ -182,7 +182,7 @@ def test_settings_versions_identity_and_effective_path(qtbot):
     assert win._hardware_page.store_path.text() == win._settings_page.store_path.text() == store.path
     assert "aún no creado" in win._settings_page.store_notice.text()
     labels = {label.text() for label in settings.findChildren(QLabel)}
-    assert {"0.2.0", "0.9.0", ", ".join(sorted(SUPPORTED_CORE_VERSIONS)), "private-tree",
+    assert {"0.2.0+deb.1", "0.9.0", ", ".join(sorted(SUPPORTED_CORE_VERSIONS)), "private-tree",
             "wheel-digest", "Automático · candidato privado verificado"} <= labels
     release = UpdateDiscoveryResult(
         state=CoreUpdateDiscoveryState.NEWER_STABLE_NOT_ADMITTED,

@@ -37,6 +37,9 @@ detected and classified as ``READINESS_TIMEOUT`` instead of success.
 
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 import logging
 from typing import Any, Callable, FrozenSet, List, Optional, Tuple
 
@@ -255,6 +258,7 @@ class QtReadinessTransport(QObject):
         #: solicitud (incluidos los timeouts) sin alterar la petición.
         self._request_start_times[path] = self._now()
         try:
+            deb_transport.configure_qt(self._nam, request)
             reply = self._nam.get(request)
         except Exception:  # pragma: no cover - defensive
             self._pass_results[path] = ("transport_error", None, None)

@@ -181,6 +181,12 @@ def _require_absolute_interpreter(interpreter: str) -> None:
         )
 
 
+def _core_command(interpreter: str) -> list[str]:
+    from castlearq_desktop.core import deb_transport
+    flags = ["-I", "-B"] if deb_transport.enabled() else []
+    return [interpreter, *flags, "-m", "castlearq.main"]
+
+
 def build_download_argv(interpreter: str, request: Request) -> list[str]:
     """Build the Core CLI argv for a single download attempt.
 
@@ -188,7 +194,7 @@ def build_download_argv(interpreter: str, request: Request) -> list[str]:
     the existing interpreter validation policy (``build_validation_command``).
     """
     _require_absolute_interpreter(interpreter)
-    argv = [interpreter, "-m", "castlearq.main", "download", request.model_id]
+    argv = [*_core_command(interpreter), "download", request.model_id]
     if request.quantization:
         argv += ["--quantization", request.quantization]
     if request.filename:
@@ -212,7 +218,7 @@ def build_list_argv(interpreter: str, model_store: Optional[str] = None) -> list
     store, and it never makes Desktop read Core's configuration.
     """
     _require_absolute_interpreter(interpreter)
-    argv = [interpreter, "-m", "castlearq.main", "list", "--json"]
+    argv = [*_core_command(interpreter), "list", "--json"]
     if model_store:
         argv += ["--model-store", model_store]
     return argv
@@ -225,7 +231,7 @@ def build_store_argv(interpreter: str, model_store: Optional[str] = None) -> lis
     that Core actually resolved (``path``) and how it was chosen (``source``).
     """
     _require_absolute_interpreter(interpreter)
-    argv = [interpreter, "-m", "castlearq.main", "store", "--json"]
+    argv = [*_core_command(interpreter), "store", "--json"]
     if model_store:
         argv += ["--model-store", model_store]
     return argv

@@ -34,6 +34,9 @@ Launch policy (from this task authorization; no prior ADR records stdio/cwd):
 
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 import os
 import signal
 import subprocess
@@ -75,7 +78,8 @@ class SubprocessProcessAdapter:
         ):
             raise ProcessSpawnError("Launch arguments must be a non-empty list.")
         try:
-            popen = self._factory(
+            popen = deb_transport.spawn(
+                self._factory,
                 list(argv),
                 shell=False,
                 start_new_session=True,
@@ -112,7 +116,8 @@ class SubprocessProcessAdapter:
         ):
             raise ProcessSpawnError("Launch arguments must be a non-empty list.")
         try:
-            popen = subprocess.Popen(
+            popen = deb_transport.spawn(
+                subprocess.Popen,
                 list(argv),
                 shell=False,
                 stdin=subprocess.DEVNULL,

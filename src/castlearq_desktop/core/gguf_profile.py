@@ -443,6 +443,16 @@ until the user repairs or re-creates it explicitly.
 """
     issues: list[str] = []
     executable = profile.server_executable
+    from castlearq_desktop.core import deb_transport
+    if deb_transport.enabled():
+        runtime = os.path.dirname(os.environ["CASTLEARQ_LLAMA_RUNTIME"])
+        if executable != os.path.join(runtime, SERVER_NAME) or profile.runtime_dir != runtime:
+            return ("El motor no pertenece al paquete DEB instalado.",)
+        if (os.path.dirname(profile.icd_path) not in _ICD_DIRS
+                or not os.path.basename(profile.icd_path).startswith("intel")
+                or not profile.icd_path.endswith(".json")
+                or os.path.realpath(profile.icd_path) != profile.icd_path):
+            return ("El manifiesto debe ser el ICD Intel del sistema.",)
     if not os.path.isabs(executable) or not os.path.isfile(executable) or not os.access(executable, os.X_OK):
         issues.append("El ejecutable llama-server configurado ya no existe o no es ejecutable.")
     if os.path.dirname(executable) != profile.runtime_dir:

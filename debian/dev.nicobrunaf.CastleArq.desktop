@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CastleArq Desktop
+Comment=Local AI models and conversations
+Comment[es]=Modelos y conversaciones de IA locales
+Exec=/usr/bin/castlearq-desktop
+Icon=dev.nicobrunaf.CastleArq
+Terminal=false
+Categories=Utility;

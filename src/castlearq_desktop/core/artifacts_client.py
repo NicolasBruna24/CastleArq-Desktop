@@ -15,6 +15,9 @@ not a declared dependency and new dependencies are not authorized).
 
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 from dataclasses import dataclass, field
 import re
 from typing import Any, Callable, Optional, Mapping
@@ -381,7 +384,7 @@ def _urllib_fetch(*, deadline: Optional[float] = None,
             raise TimeoutError("deadline expired")
         timeout = min(timeout, remaining)
     req = _urllib_request.Request(ARTIFACTS_URL, method="GET")
-    with _urllib_request.urlopen(req, timeout=timeout) as response:
+    with deb_transport.urlopen(req, timeout=timeout) as response:
         return response.read()
 
 

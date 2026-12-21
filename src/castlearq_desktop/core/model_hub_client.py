@@ -1,6 +1,9 @@
 # Copyright 2026 Nicolas Bruna
 # SPDX-License-Identifier: Apache-2.0
 """Asynchronous native Core requests on the fixed Desktop loopback listener."""
+
+
+from castlearq_desktop.core import deb_transport
 from dataclasses import asdict, dataclass
 import json
 import re
@@ -54,6 +57,11 @@ class ModelHubClient(QObject):
         request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
                              QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
         request.setTransferTimeout(15_000)
+        try:
+            deb_transport.configure_qt(self._network, request)
+        except OSError:
+            callback(0, {"error": "Core privado no disponible."})
+            return
         if method == "GET":
             reply = self._network.get(request)
         else:

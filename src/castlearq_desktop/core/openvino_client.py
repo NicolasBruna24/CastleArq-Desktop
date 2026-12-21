@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 import json
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Tuple
@@ -165,7 +168,7 @@ def urllib_openvino_transport(base_url):
             req.add_header("Content-Type", "application/json")
         req.add_header("Accept", "application/json")
         try:
-            with _urllib_request.urlopen(req, timeout=max(0.0, float(timeout))) as response:
+            with deb_transport.urlopen(req, timeout=max(0.0, float(timeout))) as response:
                 raw = response.read(MAX_BODY_BYTES + 1)
                 return int(response.status), raw
         except _UrllibHTTPError as exc:

@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -70,7 +73,7 @@ def _urllib_fetch(*, deadline: Optional[float] = None) -> bytes:
             raise TimeoutError("deadline expired")
         timeout = min(timeout, remaining)
     req = _urllib_request.Request(MODELS_URL, method="GET")
-    with _urllib_request.urlopen(req, timeout=timeout) as response:
+    with deb_transport.urlopen(req, timeout=timeout) as response:
         return response.read()
 
 

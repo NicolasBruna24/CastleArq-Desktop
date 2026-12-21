@@ -13,6 +13,9 @@ default uses stdlib ``urllib`` against the loopback Core URL.
 
 from __future__ import annotations
 
+from castlearq_desktop.core import deb_transport
+
+
 import json
 import math
 from dataclasses import dataclass
@@ -130,7 +133,7 @@ def urllib_run_transport(base_url: str = DEFAULT_BASE_URL) -> Callable[..., Tupl
             request.add_header("Content-Type", "application/json")
         request.add_header("Accept", "application/json")
         try:
-            with _urllib_request.urlopen(request, timeout=timeout) as response:
+            with deb_transport.urlopen(request, timeout=timeout) as response:
                 raw = response.read(MAX_BODY_BYTES + 1)
                 return int(response.status), raw
         except _UrllibHTTPError as exc:
