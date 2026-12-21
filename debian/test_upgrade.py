@@ -21,7 +21,7 @@ def exercise():
 
     deb_transport.enable()
     qt = app.create_application([])
-    old = "/usr/lib/castlearq-desktop/0.2.0+deb.1-3~ubuntu26.10.1/runtime/llama.cpp"
+    old = "/usr/lib/castlearq-desktop/0.2.1~exp1-1~ubuntu26.10.1/runtime/llama.cpp"
     bdf = "0000:03:00.0"
     profile = GgufVulkanProfile(
         old+"/llama-server",
@@ -35,13 +35,42 @@ def exercise():
     sentinels = [data/"models"/"fixture", data/"history.fixture", Path(store.directory)/"preferences.fixture"]
     for path in sentinels:
         path.write_text("unchanged")
+    runtime, _, issues = app._resolve_public_gguf_runtime(None, deb_pin=pin)
+    assert runtime is None and "Cambió el motor" in issues[0] and store.load() == profile
+    print("exp1-1 rejected, old profile unchanged")
+    from time import monotonic
+    from time import sleep
+    from castlearq_desktop.core.deb_profile import _probe
+    settings = app.create_interpreter_settings()
+    settings.save(pin["python"])
+    window = app.MainWindow(interpreter_settings=settings, controller=None,
+                            gguf_profile_store=store, gguf_profile_issues=issues)
+    panel = window._gguf_panel
+    panel.detect.click()
+    deadline = monotonic() + 40
+    while window._gguf_detecting and monotonic() < deadline:
+        qt.processEvents()
+        sleep(0.05)
+    assert not window._gguf_detecting and store.load() == profile
+    for combo, value in ((panel.device, "Vulkan0"), (panel.icd, profile.icd_path)):
+        index = combo.findData(value)
+        assert index >= 0, panel.issues.text()
+        combo.setCurrentIndex(index)
+    panel.save.click()
+    saved = store.load()
+    assert saved and not saved.enabled and saved.pci_bdf == bdf, panel.issues.text()
+    assert saved.server_sha256 != profile.server_sha256 and saved.plugin_sha256 != profile.plugin_sha256
+    assert saved.icd_path == profile.icd_path and _probe(pin["python"], saved)
+    panel.activation.click()
+    assert store.load() == saved.with_enabled(True)
+    window.close()
     for _ in range(2):
         runtime, _, issues = app._resolve_public_gguf_runtime(None, deb_pin=pin)
         assert not issues and runtime.general_gguf, issues
         assert runtime.vulkan[:2] == ("Vulkan0", bdf)
         assert store.load().enabled and store.load().runtime_dir == str(launch["ROOT"]/"runtime/llama.cpp")
     assert all(p.read_text()=="unchanged" for p in sentinels)
-    print("R3 migration + reopen OK, Vulkan0", bdf, "sentinels preserved")
+    print("Explicit Qt reselection + activation + reopen OK, Vulkan0", bdf, "sentinels preserved")
     report = parse_detection(subprocess.check_output(
         [pin["python"], "-IB", "-m", "castlearq.main", "detect", "--json"], timeout=30))
     page = HardwarePage(lambda: None)

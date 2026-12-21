@@ -55,7 +55,7 @@ def main(deb):
         pin = launch["verify"]()
         pkg = launch["ROOT"]
         assert pin["version"]=="0.10.0+deb.3"
-        assert pin["desktop"] == "0.2.1.dev1" and pin["source"] == "DEB-06"
+        assert pin["desktop"] == "0.2.1.dev1" and pin["source"] == "DEB-07"
         import xml.etree.ElementTree as ET
         name = "dev.nicobrunaf.CastleArq"
         xml = stage/f"usr/share/metainfo/{name}.metainfo.xml"
