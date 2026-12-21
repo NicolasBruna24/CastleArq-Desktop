@@ -114,6 +114,21 @@ class _SessionCleanupRunnable(QRunnable):
         _delete_session_safely(self._client, self._session_id)
 
 
+class _SessionWork(QRunnable):
+    """Keep ownership operations visible to shutdown even after UI invalidation."""
+
+    def __init__(self, work: QRunnable, finished: Any) -> None:
+        super().__init__()
+        self.work = work
+        self.finished = finished
+
+    def run(self) -> None:
+        try:
+            self.work.run()
+        finally:
+            self.finished.emit()
+
+
 class _ChatBridge(QObject):
     """Qt-side conduit delivering a worker result to the owning thread.
 
@@ -265,9 +280,13 @@ class _ChatRunnable(QRunnable):
             self._bridge.report_failure(exc)
             return
         except ChatClientError as exc:
+            if self._operation == "close":
+                _logger.warning("Chat session deletion failed", exc_info=True)
             self._bridge.report_failure(exc if self._operation_id else exc.user_message)
             return
         except Exception:  # noqa: BLE001 - never leak internals
+            if self._operation == "close":
+                _logger.warning("Unexpected Chat session deletion failure", exc_info=True)
             self._bridge.report_failure(
                 "No se pudo completar la operación de chat con CastleArq Core."
             )
@@ -289,6 +308,8 @@ class ChatService(QObject):
     failed = Signal(str)  # user message
     busy_changed = Signal(bool)
     closed = Signal()
+    _session_work_finished = Signal()
+    session_work_drained = Signal()
 
     def __init__(
         self,
@@ -323,6 +344,8 @@ class ChatService(QObject):
             self._thread_pool_factory = lambda: pool
         else:
             self._thread_pool_factory = thread_pool_factory
+        self._session_work = 0
+        self._session_work_finished.connect(self._finish_session_work)
         self._generation = 0
         self._active_generation = 0
         self._session_id: Optional[str] = None
@@ -494,6 +517,8 @@ class ChatService(QObject):
 
     def close_session(self, *, confirm: bool = False) -> bool:
         """Close the session on Core, discarding any in-flight operation."""
+        if self._active_operation == "close":
+            return False
         if (self.has_observed_chat or self.has_openvino_chat) and self.is_busy:
             return False
         session_id = self._session_id
@@ -541,7 +566,8 @@ class ChatService(QObject):
         ):
             return
         was_busy = self.is_busy
-        session_id = self._session_id
+        # A pending DELETE already owns the session, even if its reply is stale.
+        session_id = None if self._active_operation == "close" else self._session_id
         self._session_id = None
         self._model_id = None
         self.generation_limits = None
@@ -579,10 +605,27 @@ class ChatService(QObject):
         self.invalidate()
         self.closed.emit()
 
+    @property
+    def session_work_pending(self) -> bool:
+        return self._session_work > 0
+
+    def _submit_session_work(self, runnable: QRunnable) -> None:
+        self._session_work += 1
+        try:
+            self._thread_pool_factory().start(_SessionWork(runnable, self._session_work_finished))
+        except Exception:
+            self._finish_session_work()
+            raise
+
+    def _finish_session_work(self) -> None:
+        self._session_work -= 1
+        if not self._session_work:
+            self.session_work_drained.emit()
+
     def _schedule_session_cleanup(self, session_id: str) -> None:
         runnable = _SessionCleanupRunnable(self._client, session_id)
         try:
-            self._thread_pool_factory().start(runnable)
+            self._submit_session_work(runnable)
         except Exception:  # noqa: BLE001 - never break lifecycle invalidation
             _logger.warning(
                 "Could not schedule cleanup for an invalidated Chat session",
@@ -614,7 +657,10 @@ class ChatService(QObject):
             open_guard=open_guard,
             **kwargs,
         )
-        self._thread_pool_factory().start(runnable)
+        if operation in ("open", "close"):
+            self._submit_session_work(runnable)
+        else:
+            self._thread_pool_factory().start(runnable)
         if keep_busy:
             self.busy_changed.emit(True)
 

@@ -999,3 +999,65 @@ def test_http_gguf_artifact_state_and_format_gate_chat(app):
             assert window._chat_view._start_button.isEnabled() is available
     finally:
         window.close()
+
+
+@pytest.mark.parametrize("scenario", [
+    "idle", "active", "opening", "deleting", "invalidated", "late-open", "transport",
+])
+def test_cpu_shutdown_drains_session_work(app, scenario, caplog):
+    from castlearq_desktop.core.chat_client import CoreChatClient, ChatClientError
+
+    window = _window(app)
+    service = window._chat_service
+    pending, calls = [], []
+    controller = SimpleNamespace(shutdown_complete=False, request_shutdown=lambda: calls.append("stop"))
+    window._controller = controller
+
+    def transport(method, path, payload, timeout):
+        assert "stop" not in calls
+        calls.append(method)
+        if method == "POST":
+            return 201, b'{"model_id":"demo","session_id":"id","status":"ready"}'
+        assert method == "DELETE" and path.endswith("/id")
+        if scenario == "transport" and calls.count("DELETE") == 1:
+            raise ChatClientError("transport reset", reason="connection")
+        return 204, None
+
+    service._thread_pool_factory = lambda: SimpleNamespace(start=pending.append)
+    service._client = CoreChatClient(transport=transport)
+    try:
+        if scenario != "idle":
+            assert service.open_session("demo")
+            if scenario not in ("opening", "late-open"):
+                pending.pop(0).run()
+                assert service.has_session
+            if scenario == "deleting":
+                assert service.close_session(confirm=True)
+                assert not service.close_session(confirm=True)
+            if scenario in ("invalidated", "late-open"):
+                service.invalidate()
+        window.close()
+        if scenario != "idle":
+            assert "stop" not in calls
+            assert len(pending) == 1
+            pending.pop(0).run()
+            app.processEvents()
+            if scenario == "opening":
+                assert calls == ["POST"]
+                pending.pop(0).run()
+            if scenario == "transport":
+                assert service.has_session and window.isEnabled()
+                assert calls == ["POST", "DELETE"]
+                assert "transport reset" in window.statusBar().currentMessage()
+                assert "Chat session deletion failed" in caplog.text
+                window.close()
+                pending.pop(0).run()
+            app.processEvents()
+        assert not pending and not service.session_work_pending
+        expected = [] if scenario == "idle" else ["POST", "DELETE"]
+        if scenario == "transport":
+            expected.append("DELETE")
+        assert calls == expected + ["stop"]
+    finally:
+        controller.shutdown_complete = True
+        window.close()

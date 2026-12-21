@@ -275,6 +275,7 @@ class MainWindow(QMainWindow):
             self._chat_service = ChatService(parent=self, streaming_profile=self._streaming_profile)
             self._chat_service.busy_changed.connect(self._resume_close_after_run)
             self._chat_service.close_failed.connect(self._on_chat_close_failed)
+            self._chat_service.session_work_drained.connect(self._resume_close_after_run)
             self._chat_view = ChatView(
                 service=self._chat_service, store=ConversationStore.for_desktop(), parent=self,
                 prefer_large_gguf_chat=self._private_core_version is not None,
@@ -1380,7 +1381,7 @@ record must stay reported instead of silently looking configured.
             if cli is not None:
                 self._schedule_library_refresh(cli)
 
-    def _resume_close_after_run(self, busy: bool) -> None:
+    def _resume_close_after_run(self, busy: bool = False) -> None:
         if self._waiting_for_gguf_close and not busy:
             QTimer.singleShot(0, self._continue_gguf_close)
 
@@ -1429,14 +1430,19 @@ record must stay reported instead of silently looking configured.
         independent_run = getattr(chat_service, "is_running_gguf", False)
         observed_chat = getattr(chat_service, "has_observed_chat", False)
         openvino_chat = getattr(chat_service, "has_openvino_chat", False)
-        if independent_run or observed_chat or openvino_chat:
+        # Keep Core and its authenticated transport alive through the DELETE
+        # response. Also drain a pending open and any cleanup of a stale open.
+        if chat_service is not None and (
+            independent_run or observed_chat or openvino_chat or chat_service.has_session
+            or chat_service.is_busy or chat_service.session_work_pending
+        ):
             self._waiting_for_gguf_close = True
             if independent_run:
                 chat_service.invalidate()
             elif chat_service.can_cancel_turn:
                 chat_service.cancel_turn()
-            elif not chat_service.is_busy:
-                chat_service.close_session()
+            elif not chat_service.is_busy and chat_service.has_session:
+                chat_service.close_session(confirm=True)
             self.statusBar().showMessage(
                 "Cerrando la sesión OpenVINO…" if openvino_chat else "Cerrando la operación GGUF…"
             )
@@ -1500,11 +1506,8 @@ record must stay reported instead of silently looking configured.
             artifact_service.close()
         chat_service = getattr(self, "_chat_service", None)
         if chat_service is not None:
-            try:
-                # Deletes the session on Core so no runtime outlives the window.
-                chat_service.close()
-            except Exception:  # noqa: BLE001 - close must not fail
-                pass
+            # All session operations have drained before the controller stops.
+            chat_service.close()
         if controller is not None and not controller.shutdown_complete:
             controller.request_shutdown()
             event.ignore()

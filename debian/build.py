@@ -19,7 +19,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parent
 APP = "dev.nicobrunaf.CastleArq"
-CORE = "0.10.0+deb.2"
+CORE = "0.10.0+deb.3"
 GUI = "0.2.0+deb.1"
 EPOCH = "1797724800"
 LLAMA = "llama-b10666-bin-ubuntu-vulkan-x64.tar.gz"
@@ -115,12 +115,12 @@ def notices(inputs, doc, build):
                     f.write(("\n\n"+item.name+"\n").encode())
                     f.write(tar.extractfile(item).read())
     shutil.copyfile(HERE/"b10666.tsv", doc/"b10666.tsv")
-    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * DEB-04: force CPU execution and verify b10666 load reports.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Sun, 20 Dec 2026 00:00:00 +0000\n")
+    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * DEB-04: coordinate session shutdown and restore verified CPU conversations.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Sun, 20 Dec 2026 00:00:00 +0000\n")
     subprocess.run(["gzip", "-n9", doc/"changelog.Debian"], check=True)
 
 
 def assemble(core, inputs, output, tmp, suite):
-    build = f"{GUI}-2~ubuntu{suite}.1"
+    build = f"{GUI}-3~ubuntu{suite}.1"
     tools = tmp/"tools"
     install_wheel(checked(inputs/"setuptools-84.2.1-py3-none-any.whl",
                           "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"), tools, tool=True)
