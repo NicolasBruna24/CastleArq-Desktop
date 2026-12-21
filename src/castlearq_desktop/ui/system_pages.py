@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from castlearq_desktop.core import xe_memory
 from castlearq_desktop.ui.shell import card, line_icon
 from castlearq_desktop.ui.styles import action_button, set_tone, text_label
 
@@ -32,6 +33,18 @@ def memory_size(field):
     if isinstance(value, int) and value >= 0:
         return f"{value / 2**30:,.2f}".replace(",", " ").replace(".", ",") + " GiB"
     return UNKNOWN
+
+
+def gpu_memory(gpu, gpus):
+    """Attach Xe counters only to the unique PCI function in this report."""
+    bdf = observation(gpu.get("pci_address"), None)
+    if bdf and sum(observation(g.get("pci_address"), None) == bdf for g in gpus) == 1:
+        return xe_memory.snapshot(bdf)
+    return None
+
+
+def _size(count):
+    return memory_size({"status": "known", "value": count})
 
 
 def records(payload, field):
@@ -134,7 +147,7 @@ class HardwarePage(QScrollArea):
             setattr(self, attribute, value)
             box.addWidget(value)
             if title == "VRAM":
-                box.addWidget(text_label("Memoria total de la primera GPU", "caption", wrap=True))
+                box.addWidget(text_label("Capacidad informada de la primera GPU", "caption", wrap=True))
             box.addStretch()
             overview.addWidget(panel, 0, column)
             overview.setColumnStretch(column, 1)
@@ -227,13 +240,15 @@ class HardwarePage(QScrollArea):
         first_gpu = gpus[0] if gpus else {}
         empty = "No detectada" if payload is not None and not gpus else UNKNOWN
         self.primary_gpu.setText(str(observation(first_gpu.get("name"), empty)))
-        self.vram.setText(memory_size(first_gpu.get("vram_bytes")))
+        samples = [gpu_memory(gpu, gpus) for gpu in gpus]
+        self.vram.setText(_size(samples[0][0]) if samples and samples[0]
+                          else memory_size(first_gpu.get("vram_bytes")))
         self.gpu_notice.setText(
             f"{len(gpus)} GPU detectadas" if len(gpus) > 1 else "1 GPU detectada" if gpus else
             "Core no detectó dispositivos gráficos." if payload is not None else
             "Dispositivos gráficos sin verificar."
         )
-        for gpu in gpus:
+        for gpu, sample in zip(gpus, samples):
             panel = QWidget()
             layout = QVBoxLayout(panel)
             layout.setContentsMargins(0, 3, 0, 3)
@@ -241,8 +256,17 @@ class HardwarePage(QScrollArea):
             fields = form(layout)
             field(fields, "Controlador", observation(gpu.get("driver")))
             field(fields, "Dirección PCI", observation(gpu.get("pci_address")))
-            field(fields, "VRAM total detectada", memory_size(gpu.get("vram_bytes")))
-            field(fields, "VRAM disponible", memory_size(gpu.get("vram_available_bytes")))
+            if sample:
+                total, used = sample
+                field(fields, "VRAM dedicada utilizable (Xe)", _size(total))
+                field(fields, "En uso (estimación Xe)", _size(used))
+                field(fields, "Libre (estimación por diferencia)", _size(total - used))
+            else:
+                field(fields, "VRAM total detectada", memory_size(gpu.get("vram_bytes")))
+                field(fields, "VRAM disponible", memory_size(gpu.get("vram_available_bytes")))
+                field(fields, "VRAM utilizada", "No disponible")
+            field(fields, "Capacidad física instalada", "No verificada")
+            field(fields, "Memoria compartida con el sistema", "No disponible")
             self.gpus.addWidget(panel)
         backends = records(report, "backends")
         rows = [f"{item['name']} · {runtime_state(item)[0].lower()}" for item in backends
@@ -268,6 +292,11 @@ class HardwarePage(QScrollArea):
             if device.get("backend") != "Vulkan" or not device.get("identifier"):
                 continue
             fact = " · ".join(filter(None, (device["identifier"], device.get("name"))))
+            identity = device.get("physical_identity") or {}
+            if isinstance(identity, dict) and identity.get("pci_bdf") and identity.get("status") == "verified":
+                fact += f" · PCI {identity['pci_bdf']}"
+            else:
+                fact += " · PCI sin confirmar por el runtime"
             total, free = device.get("memory_total_mib"), device.get("memory_available_mib")
             if type(total) is int:
                 fact += f" · {total} MiB totales informados por el runtime"

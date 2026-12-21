@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QScrollArea, QSizePolicy
 
 from castlearq_desktop.ui.history_time import local_history_time
 from castlearq_desktop.ui.shell import card, divider, line_icon
-from castlearq_desktop.ui.system_pages import records, runtime_state
+from castlearq_desktop.ui.system_pages import gpu_memory, records, runtime_state
 from castlearq_desktop.ui.styles import action_button, set_tone, text_label
 
 
@@ -246,11 +246,13 @@ class HomeView(QScrollArea):
 
         gpus = [gpu for gpu in payload["gpus"] if isinstance(gpu, dict)]
         gpu = gpus[0] if gpus else {}
+        xe = gpu_memory(gpu, gpus)
         cores = _observation(payload["cpu"].get("cores"))
         values = {
             "gpu": (_observation(gpu.get("name")) or ("No detectada" if not gpus else "Sin verificar"),
                     f"Primera de {len(gpus)} GPU detectadas" if len(gpus) > 1 else "Detección de Core"),
-            "vram": (_gib(gpu.get("vram_bytes")), "Memoria total de la GPU mostrada"),
+            "vram": ((f"{xe[0] / 2**30:.2f} GiB", "VRAM dedicada utilizable · Xe") if xe
+                     else (_gib(gpu.get("vram_bytes")), "Capacidad informada de la GPU mostrada")),
             "ram": (_gib(payload["memory"].get("total_bytes")), "Memoria total del sistema"),
             "cpu": (_observation(payload["cpu"].get("model")) or "No detectado",
                     f"Procesadores lógicos informados: {cores}" if cores else "Detección de Core"),

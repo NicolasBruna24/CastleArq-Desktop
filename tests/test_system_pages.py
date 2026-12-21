@@ -260,3 +260,35 @@ def test_sealed_openvino_requires_exact_ir_and_live_sdk_evidence(qtbot, openvino
 
     view.set_runtime_report({**openvino_report, "genai_available": False})
     assert view._device.count() == 0 and not view._run.isEnabled()
+
+
+def test_xe_display_is_pci_bound_and_distinguishes_estimates(qtbot, detection, monkeypatch):
+    from castlearq_desktop.core import xe_memory
+    page = HardwarePage(lambda: None)
+    qtbot.addWidget(page)
+    gpu = detection["gpus"][0]
+    gpu["pci_address"] = known("0000:03:00.0")
+    sample = Mock(return_value=(32 << 30, 2 << 30))
+    monkeypatch.setattr(xe_memory, "snapshot", sample)
+    page.set_detection(detection)
+    sample.assert_called_once_with("0000:03:00.0")
+    texts = {label.text() for label in page.gpus.itemAt(0).widget().findChildren(QLabel)}
+    assert {"32,00 GiB", "2,00 GiB", "30,00 GiB", "No verificada", "No disponible",
+            "En uso (estimación Xe)"} <= texts
+    detection["gpus"].append(dict(gpu))
+    page.set_detection(detection)
+    assert sample.call_count == 1
+
+
+def test_xe_region_accounting():
+    import struct
+    from castlearq_desktop.core.xe_memory import regions
+    def region(kind, instance, total, used):
+        return struct.pack("=HHIQQQQ6Q", kind, instance, 4096, total, used, *([0]*8))
+    def data(*items):
+        return struct.pack("=II", len(items), 0) + b"".join(items)
+    ram, vram = region(0, 0, 100, 40), region(1, 1, 32, 0)
+    assert regions(data(ram)) is None
+    assert regions(data(vram, ram, region(1, 2, 8, 2))) == (40, 2)
+    for bad in (data(vram, vram), data(vram)[:-1], data(region(1, 1, 2, 3)), b""):
+        assert regions(bad) is None
