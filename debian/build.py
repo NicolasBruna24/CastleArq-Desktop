@@ -22,7 +22,7 @@ APP = "dev.nicobrunaf.CastleArq"
 CORE = "0.10.0+deb.3"
 GUI = "0.2.1.dev1"
 EPOCH = "1797724800"
-LLAMA = "llama-b10666-bin-ubuntu-vulkan-x64.tar.gz"
+LLAMA = "motor-b10666-no-ui-amd64.tar.gz"
 
 
 def check(ok, detail):
@@ -69,23 +69,31 @@ def build_wheel(source, package, version, tools, temp):
 
 
 def motor(inputs, dest):
-    index = checked(HERE/"b10666.tsv", "1c0e4f983040b61ae4d8fadc5f84990d51ba29edec9abbdefdd5498b74f7b330")
+    index = checked(HERE/"b10666.tsv", "ba8445168041f682f53e2b1e33c4dd7a2ed31173d89023351f6f87a882247545")
     with index.open() as f:
         table = {r["archivo"]: r for r in csv.DictReader(f, delimiter="\t")}
-    archive = checked(inputs/LLAMA, "50fe0c5ffe5d28a8b7c27b083e6f159592eb6d9554c234c434dac43f7bb42588")
-    check(archive.stat().st_size == 33018827, LLAMA)
+    archive = checked(inputs/LLAMA, "97fb9fe4d1a6d98dd7d297e148c6d99100d8c8f5b86147eb992d9f8fa039751c")
+    check(archive.stat().st_size == 30337071, LLAMA)
     dest.mkdir(parents=True)
     names = set()
+    docs = {"ORIGIN", "Apache-2.0", "llama-b10666.NOTICES", "nativos.tsv"}
     with tarfile.open(archive) as tar:
         for member in tar:
             if member.isdir():
                 continue
             name = Path(member.name).name
+            if member.name == "llama-b10666-no-ui/doc/" + name:
+                check(member.isfile() and name in docs, name)
+                docs.remove(name)
+                if name != "ORIGIN":
+                    expected = (DESKTOP/"LICENSE" if name == "Apache-2.0" else HERE/"motor"/name)
+                    check(tar.extractfile(member).read() == expected.read_bytes(), name)
+                continue
+            check(member.name == "llama-b10666-no-ui/llama.cpp/" + name, name)
             check(name in table and name not in names, member.name)
             names.add(name)
             row = table[name]
-            if row["seleccion"] == "omitir":
-                continue
+            check(row["seleccion"] == "incluir", name)
             p = dest/name
             if row["tipo"] == "enlace":
                 check(member.issym() and member.linkname == row["sha256_o_destino"], name)
@@ -95,32 +103,37 @@ def motor(inputs, dest):
                 p.write_bytes(tar.extractfile(member).read())
                 checked(p, row["sha256_o_destino"])
                 p.chmod(0o755 if name in ("llama", "llama-server", "llama-cli") else 0o644)
-    check(names == set(table) and len(list(dest.iterdir())) == 42, "incomplete runtime")
+    check(not docs and names == set(table) and len(list(dest.iterdir())) == 42, "incomplete runtime")
     for p in dest.iterdir():
         check(p.resolve(strict=True).parent == dest, p.name)
 
 
-def notices(inputs, doc, build):
+def notices(root, doc, build):
     doc.mkdir(parents=True)
-    upstream = checked(inputs/"upstream.tar.gz", "e5e2c589d9de668303f63b8616fec2ad4b3880e2f02aa5e51c95bc6698a64d3e")
-    with (doc/"copyright").open("wb") as f:
-        f.write(b"CastleArq Desktop and Core, Copyright 2026 Nicolas Bruna. Apache-2.0.\n"
-                b"AppStream XML only: CC0-1.0. https://creativecommons.org/publicdomain/zero/1.0/\n"
-                b"packaging 26.3: Apache-2.0 OR BSD-2-Clause, see desktop/packaging-26.3.dist-info/licenses.\n"
-                b"llama.cpp b10666: https://github.com/ggml-org/llama.cpp/releases/tag/b10666\n")
-        f.write((DESKTOP/"LICENSE").read_bytes())
-        with tarfile.open(upstream) as tar:
-            for item in tar:
-                if item.isfile() and Path(item.name).name.upper().startswith(("LICENSE", "NOTICE", "COPYING")) and not item.name.endswith(".cmake"):
-                    f.write(("\n\n"+item.name+"\n").encode())
-                    f.write(tar.extractfile(item).read())
+    source = HERE/"motor"
+    for name in ("llama-b10666.NOTICES", "nativos.tsv", "ORIGIN"):
+        shutil.copyfile(source/name, doc/name)
+    native = (doc/"llama-b10666.NOTICES").read_bytes()
+    with (doc/"nativos.tsv").open() as f:
+        credits = list(csv.DictReader(f, delimiter="\t"))
+    check(len(credits) == 24, "native notice count")
+    for credit in credits:
+        offset, size = int(credit["offset"]), int(credit["bytes"])
+        check(hashlib.sha256(native[offset:offset+size]).hexdigest() ==
+              credit["sha256_extracto"], credit["componente"])
+    licenses = root/"desktop/packaging-26.3.dist-info/licenses"
+    sections = [(source/"ORIGIN").read_bytes(), (DESKTOP/"LICENSE").read_bytes(),
+                native, *((licenses/name).read_bytes() for name in
+                          ("LICENSE", "LICENSE.BSD", "LICENSE.APACHE")),
+                *((DESKTOP/"licencias"/name).read_bytes() for name in ("GPL-3", "LGPL-3"))]
+    (doc/"copyright").write_bytes(b"\n\n".join(sections))
     shutil.copyfile(HERE/"b10666.tsv", doc/"b10666.tsv")
-    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * DEB-06: revalidate Vulkan profiles, report Xe memory and add AppStream metadata.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Mon, 21 Dec 2026 00:00:00 +0000\n")
+    (doc/"changelog.Debian").write_text(f"castlearq-desktop ({build}) UNRELEASED; urgency=medium\n\n  * Ship CastleArq build of b10666 without embedded UI, updated ABI dependencies and notices.\n\n -- Nicolás Bruna <brunafuentealba@gmail.com>  Mon, 21 Dec 2026 00:00:00 +0000\n")
     subprocess.run(["gzip", "-n9", doc/"changelog.Debian"], check=True)
 
 
 def assemble(core, inputs, output, tmp, suite):
-    build = f"0.2.1~exp1-1~ubuntu{suite}.1"
+    build = f"0.2.1~exp1-2~ubuntu{suite}.1"
     tools = tmp/"tools"
     install_wheel(checked(inputs/"setuptools-84.2.1-py3-none-any.whl",
                           "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"), tools, tool=True)
@@ -134,7 +147,7 @@ def assemble(core, inputs, output, tmp, suite):
     shutil.copyfile(engine, wheel)
     env = root/"core-env"
     (env/"bin").mkdir(parents=True)
-    (env/"desktop-private").write_text("DEB-06\n")
+    (env/"desktop-private").write_text("DEB-07\n")
     (env/"bin/python").symlink_to("/usr/bin/python3.14")
     (env/"pyvenv.cfg").write_text("home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.14\n")
     install_wheel(engine, env/"lib/python3.14/site-packages")
@@ -142,7 +155,7 @@ def assemble(core, inputs, output, tmp, suite):
     install_wheel(checked(inputs/"packaging-26.3-py3-none-any.whl",
                           "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"), root/"desktop")
     motor(inputs, root/"runtime/llama.cpp")
-    notices(inputs, usr/"share/doc/castlearq-desktop", build)
+    notices(root, usr/"share/doc/castlearq-desktop", build)
     icon = usr/f"share/icons/hicolor/scalable/apps/{APP}.svg"
     icon.parent.mkdir(parents=True)
     shutil.copyfile(root/"desktop/castlearq_desktop/assets/castlearq-icon-dark.svg", icon)
@@ -156,9 +169,11 @@ def assemble(core, inputs, output, tmp, suite):
     subprocess.run(["appstreamcli", "validate", "--no-net", metadata], check=True)
     launcher = HERE/"launcher.py"
     manifest = root/"core-pin.json"
-    data = dict(source="DEB-06", version=CORE, desktop=GUI, wheel_sha256=digest(wheel),
+    data = dict(source="DEB-07", version=CORE, desktop=GUI, wheel_sha256=digest(wheel),
                 core_base="4550b84f56d927dc4fa5102dbc8950d5994ffd06",
-                desktop_base="e156cf18d2e8a40daf63c5932059019b504d765a",
+                desktop_base="f5fe20c13468a6fd26c1e8f5b7c696694d9f8762",
+                runtime_sha256=digest(inputs/LLAMA),
+                runtime_commit="4e97ac86ebe2c4cb8212d98d2641ad6768810896",
                 files=runpy.run_path(str(launcher))["inventory"](root))
     data["tree"] = hashlib.sha256(json.dumps(data["files"], sort_keys=True).encode()).hexdigest()
     manifest.write_text(json.dumps(data, sort_keys=True, indent=2)+"\n")
@@ -190,7 +205,7 @@ if __name__ == "__main__":
     os.environ["SOURCE_DATE_EPOCH"] = EPOCH
     host = platform.freedesktop_os_release()
     check(os.getuid() != 0 and sys.version_info[:2] == (3,14) and platform.machine()=="x86_64", "Need unprivileged amd64 Python 3.14")
-    check(host["ID"] == "ubuntu" and host["VERSION_ID"] in ("26.04", "26.10"), "Unsupported Ubuntu")
+    check(host["ID"] == "ubuntu" and host["VERSION_ID"] == "26.10", "Unsupported Ubuntu")
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
         assemble(args.core.resolve(), args.inputs.resolve(), args.output.resolve(), Path(work), host["VERSION_ID"])

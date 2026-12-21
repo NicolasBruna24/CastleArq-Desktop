@@ -5,7 +5,7 @@ Section: science
 Priority: optional
 Maintainer: Nicolás Bruna <brunafuentealba@gmail.com>
 Homepage: https://www.nicobrunaf.dev/projects/castlearq
-Depends: python3.14, python3-cryptography, python3-pyside6.qtcore (>= 6.5), python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtnetwork, python3-pyside6.qtsvg, qt6-qpa-plugins, libxcb-cursor0, libxkbcommon-x11-0, ca-certificates, pciutils, libc6 (>= 2.34), libstdc++6 (>= 12), libgcc-s1, libgomp1, libssl3t64, libvulkan1
+Depends: python3.14, python3-cryptography, python3-pyside6.qtcore (>= 6.5), python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtnetwork, python3-pyside6.qtsvg, qt6-qpa-plugins, libxcb-cursor0, libxkbcommon-x11-0, ca-certificates, pciutils, libc6 (>= 2.43), libgcc-s1 (>= 3.4), libgomp1 (>= 6), libssl3t64 (>= 3.3.0), libstdc++6 (>= 13.1), libvulkan1 (>= 1.2.131.2)
 Recommends: mesa-vulkan-drivers
 Description: CastleArq Desktop - local AI for Linux
  Open source desktop application for local AI, built first for Linux and
