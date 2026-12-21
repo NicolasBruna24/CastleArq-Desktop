@@ -1,0 +1,23 @@
+Package: libssl-dev
+Source: openssl
+Priority: optional
+Section: libdevel
+Installed-Size: 16027
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 3.5.5-1ubuntu3
+Suggests: libssl-doc
+Depends: libssl3t64 (= 3.5.5-1ubuntu3)
+Filename: pool/main/o/openssl/libssl-dev_3.5.5-1ubuntu3_amd64.deb
+Size: 2933118
+MD5sum: 440a1a63572045df95a6c77d92b0c814
+SHA1: 54e268a26fe07c1f245aaa71d82e0558c122cc0f
+SHA256: b2d8c9534c882635737371984a4beec5275c8431d9022c7b6ecbe6d0a4af73b2
+SHA512: ea6df0348277d1182e396af7f08fee38cf4017021413a80723b45a5c97c0ced7923d0d4453404442a9e9ea8f3087c9a034c07f001bf83963fff9eb3f513e815c
+Homepage: https://openssl-library.org
+Description: Secure Sockets Layer toolkit - development files
+Description-md5: 27044468897c45b271f879c7c6e135fe
+Multi-Arch: same
+Original-Maintainer: Debian OpenSSL Team <pkg-openssl-devel@alioth-lists.debian.net>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug

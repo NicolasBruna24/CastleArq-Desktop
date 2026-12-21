@@ -1,0 +1,1 @@
+shlibs:Depends=libc6 (>= 2.43), libgcc-s1 (>= 3.4), libgomp1 (>= 6), libssl3t64 (>= 3.3.0), libstdc++6 (>= 13.1), libvulkan1 (>= 1.2.131.2)

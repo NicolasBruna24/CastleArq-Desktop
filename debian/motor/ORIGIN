@@ -1,0 +1,25 @@
+CastleArq Desktop 0.2.1 Experimental Preview 1 • Nicolás Bruna
+CastleArq Desktop and Core including application graphics: Copyright 2026 Nicolas Bruna, Apache-2.0.
+https://github.com/NicolasBruna24/CastleArq-Desktop
+https://github.com/NicolasBruna24/CastleArq
+AppStream XML only: CC0-1.0 https://creativecommons.org/publicdomain/zero/1.0/
+packaging 26.3: Apache-2.0 OR BSD-2-Clause https://pypi.org/project/packaging/26.3/
+Model weights are not included. Their separate license terms apply.
+
+llama.cpp b10666, custom CastleArq build from unmodified upstream sources.
+https://github.com/ggml-org/llama.cpp/tree/4e97ac86ebe2c4cb8212d98d2641ad6768810896
+Source tar SHA-256 e5e2c589d9de668303f63b8616fec2ad4b3880e2f02aa5e51c95bc6698a64d3e
+Internal input motor-b10666-no-ui-amd64.tar.gz SHA-256 97fb9fe4d1a6d98dd7d297e148c6d99100d8c8f5b86147eb992d9f8fa039751c
+LLAMA_BUILD_UI=OFF and LLAMA_USE_PREBUILT_UI=OFF, no prebuilt assets.
+CPU and Vulkan. See b10666.tsv, nativos.tsv and llama-b10666.NOTICES.
+Additional MIT texts for adaptations identified in the b10666 sources:
+https://github.com/jquesnelle/yarn/blob/a18e54988639030e706f6ff9db224cf74e08a65a/LICENSE
+https://github.com/cmp-nct/ggllm.cpp/blob/3e4c0214c749df55c98c4cc161c7df862b4bb66c/LICENSE
+
+This application uses Qt 6, PySide6 and Shiboken from Ubuntu under LGPL v3
+for the applicable libraries. Compatible modified versions may be substituted.
+Modification and reverse engineering to debug such changes are permitted.
+La aplicación utiliza Qt 6, PySide6 y Shiboken de Ubuntu bajo LGPL v3 para las
+bibliotecas correspondientes. Se admite sustituirlas por versiones modificadas
+compatibles y realizar ingeniería inversa para depurar dichas modificaciones.
+See the included GPLv3 and LGPLv3 and /usr/share/doc/<package>/copyright.
